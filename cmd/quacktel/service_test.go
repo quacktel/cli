@@ -43,8 +43,11 @@ func TestServiceInstallRejectsBadArgs(t *testing.T) {
 		want string
 	}{
 		{"zero retention", []string{"--retention", "0s"}, "--retention must be greater than 0"},
+		{"zero flush interval", []string{"--flush-interval", "0s"}, "--flush-interval must be greater than 0"},
+		{"disable auth", []string{"--auth=false"}, "requires --auth"},
 		{"unknown flag", []string{"--bogus"}, "unknown flag"},
 		{"non-loopback", []string{"--listen", "0.0.0.0:4318"}, "non-loopback"},
+		{"out-of-range port", []string{"--listen", "127.0.0.1:99999"}, "invalid port"},
 		{"help is not a flag", []string{"--help"}, "unknown flag"},
 	}
 	for _, tt := range tests {
@@ -168,6 +171,7 @@ func TestIsTempBinary(t *testing.T) {
 	tmp, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	require.True(t, isTempBinary(filepath.Join(tmp, "x", "quacktel"), tmp))
+	require.True(t, isTempBinary(filepath.Join(tmp, "..foo", "quacktel"), tmp))
 	require.True(t, isTempBinary("/home/u/.cache/go-build/ab/quacktel", tmp))
 	require.False(t, isTempBinary("/usr/local/bin/quacktel", tmp))
 	require.False(t, isTempBinary(tmp+"-sibling/quacktel", tmp))

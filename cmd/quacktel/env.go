@@ -62,12 +62,7 @@ func (c *envCmd) Run(w io.Writer, kctx *kong.Context) error {
 
 	lines := make([]string, len(vars))
 	for i, v := range vars {
-		val := v[1]
-		// The header value contains a space, so the shell needs it quoted.
-		if strings.ContainsAny(val, " ") {
-			val = "'" + val + "'"
-		}
-		lines[i] = "export " + v[0] + "=" + val
+		lines[i] = "export " + v[0] + "=" + shellQuote(v[1])
 	}
 	_, err := fmt.Fprintln(w, strings.Join(lines, "\n"))
 
@@ -95,19 +90,15 @@ func (c *envCmd) authHeader(kctx *kong.Context) (string, error) {
 			return "", err
 		}
 	}
-	path := filepath.Join(dir, otlpHeadersFile)
-	data, err := os.ReadFile(path) //nolint:gosec // fixed name inside the data dir
+	token, err := paths.ReadOTLPHeaders(dir)
 	if errors.Is(err, os.ErrNotExist) {
-		return "", fmt.Errorf("no %s; run quacktel service install (or quacktel serve --auth) first", path)
+		return "", fmt.Errorf("no %s; run quacktel service install (or quacktel serve --auth) first", filepath.Join(dir, paths.OTLPHeadersFile))
 	}
 	if err != nil {
-		return "", fmt.Errorf("failed to read %s: %w", path, err)
-	}
-	if !otlpHeadersFormat.Match(data) {
-		return "", fmt.Errorf("%s is not in the form authorization=Bearer <64 hex characters>", path)
+		return "", err
 	}
 
-	return strings.TrimSpace(string(data)), nil
+	return "authorization=Bearer " + token, nil
 }
 
 func (c *envCmd) printMCP(w io.Writer) error {

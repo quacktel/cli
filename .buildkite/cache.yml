@@ -5,7 +5,7 @@ caches:
       - { agent: os }
       - { agent: arch }
       - { env: GO_CACHE_VERSION, fallback_limit: true }
-      - { checksum: [go.mod, go.sum, "**/*.go"] }
+      - { checksum: [go.mod, go.sum, examples/otel-go-app/go.mod, examples/otel-go-app/go.sum, "**/*.go"] }
     target_paths:
       - ~/.cache/quacktel-go
   - name: go_lint
@@ -14,7 +14,7 @@ caches:
       - { agent: os }
       - { agent: arch }
       - { env: GO_CACHE_VERSION, fallback_limit: true }
-      - { checksum: [go.mod, go.sum, "**/*.go"] }
+      - { checksum: [go.mod, go.sum, examples/otel-go-app/go.mod, examples/otel-go-app/go.sum, .golangci.yml, "**/*.go"] }
     target_paths:
       - ~/.cache/quacktel-go
   - name: mise
@@ -32,6 +32,6 @@ caches:
       - { agent: os }
       - { agent: arch }
       - { env: GO_CACHE_VERSION, fallback_limit: true }
-      - { checksum: [go.mod, go.sum, "**/*.go"] }
+      - { checksum: [go.mod, go.sum, examples/otel-go-app/go.mod, examples/otel-go-app/go.sum, "**/*.go"] }
     target_paths:
       - ~/.cache/quacktel-go

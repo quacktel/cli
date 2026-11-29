@@ -13,7 +13,6 @@ import (
 
 	"github.com/alecthomas/kong"
 
-	"github.com/quacktel/cli/internal/receiver"
 	"github.com/quacktel/cli/internal/service"
 )
 
@@ -60,11 +59,11 @@ func parseServeArgs(args []string) (serveCmd, error) {
 	if _, err := parser.Parse(append([]string{"serve", "--auth"}, args...)); err != nil {
 		return serveCmd{}, fmt.Errorf("invalid serve arguments: %w", err)
 	}
-	if err := probe.Serve.validate(); err != nil {
-		return serveCmd{}, err
+	if !probe.Serve.Auth {
+		return probe.Serve, errors.New("the background service requires --auth")
 	}
-	if _, err := receiver.CheckAddr(probe.Serve.Listen, probe.Serve.UnsafeBind); err != nil {
-		return serveCmd{}, err
+	if err := probe.Serve.validate(); err != nil {
+		return probe.Serve, err
 	}
 
 	return probe.Serve, nil
@@ -81,7 +80,7 @@ func explicitFlags(kctx *kong.Context) map[string]bool {
 	return explicit
 }
 
-// recordedServe parses the serve flags recorded in the installed plist; ok is false when none is installed.
+// recordedServe parses the serve flags recorded in the installed plist; ok is true whenever flags parsed (even if validation failed).
 func recordedServe(m *service.Manager) (rec serveCmd, ok bool, err error) {
 	p, err := service.ReadPlist(m.PlistPath())
 	if errors.Is(err, os.ErrNotExist) {
@@ -97,7 +96,7 @@ func recordedServe(m *service.Manager) (rec serveCmd, ok bool, err error) {
 	}
 	rec, err = parseServeArgs(p.ProgramArguments[i+1:])
 	if err != nil {
-		return serveCmd{}, false, fmt.Errorf("invalid recorded arguments in %s: %w", m.PlistPath(), err)
+		return rec, rec.Listen != "", fmt.Errorf("invalid recorded arguments in %s: %w", m.PlistPath(), err)
 	}
 
 	return rec, true, nil
@@ -110,7 +109,7 @@ func isTempBinary(exe, tmp string) bool {
 		tmp = r
 	}
 	tmp = filepath.Clean(tmp)
-	if rel, err := filepath.Rel(tmp, exe); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
+	if rel, err := filepath.Rel(tmp, exe); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return true
 	}
 
@@ -240,14 +239,18 @@ func (c *serviceStatusCmd) Run(ctx context.Context, globals *Globals, w io.Write
 
 var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
 
+func shellQuote(s string) string {
+	if shellSafe.MatchString(s) {
+		return s
+	}
+
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 func shellJoin(args []string) string {
 	q := make([]string, len(args))
 	for i, a := range args {
-		if shellSafe.MatchString(a) {
-			q[i] = a
-		} else {
-			q[i] = "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
-		}
+		q[i] = shellQuote(a)
 	}
 
 	return strings.Join(q, " ")

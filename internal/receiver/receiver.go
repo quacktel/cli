@@ -11,6 +11,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -144,9 +145,12 @@ func New(opts Options, sinks Sinks) (*Server, error) {
 
 // CheckAddr lets callers such as service install reject a bad bind before serve ever runs.
 func CheckAddr(addr string, unsafeBind bool) (host string, err error) {
-	host, _, err = net.SplitHostPort(addr)
+	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return "", fmt.Errorf("invalid receiver address %q: %w", addr, err)
+	}
+	if p, err := strconv.Atoi(port); err != nil || p < 0 || p > 65535 {
+		return "", fmt.Errorf("invalid port %q in receiver address %q", port, addr)
 	}
 	if !unsafeBind && !isLoopback(host) {
 		return "", fmt.Errorf("refusing non-loopback address %q without unsafe bind", addr)
@@ -164,6 +168,8 @@ func isLoopback(host string) bool {
 }
 
 func (s *Server) Addr() string { return s.ln.Addr().String() }
+
+func (s *Server) Close() error { return s.ln.Close() }
 
 // Serve blocks until ctx is done, then shuts down gracefully.
 func (s *Server) Serve(ctx context.Context) error {

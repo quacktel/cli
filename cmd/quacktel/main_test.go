@@ -790,3 +790,57 @@ func TestQueryCannotReadHeadersFile(t *testing.T) {
 	require.Error(t, err)
 	require.NotContains(t, stdout, "Bearer")
 }
+
+func TestServeRejectsInvalidStartupFlags(t *testing.T) {
+	for _, tc := range []struct {
+		flag []string
+		want string
+	}{
+		{[]string{"--flush-interval", "0s"}, "--flush-interval"},
+		{[]string{"--max-body", "0"}, "--max-body"},
+		{[]string{"--max-inflight", "0"}, "--max-inflight"},
+		{[]string{"--buffer-bytes", "0"}, "--buffer-bytes"},
+		{[]string{"--max-services", "0"}, "--max-services"},
+		{[]string{"--listen", "127.0.0.1:99999"}, "invalid port"},
+	} {
+		t.Run(tc.flag[0], func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "absent")
+			args := append([]string{"serve", "--auth", "--data-dir", dir}, tc.flag...)
+			if tc.flag[0] != "--listen" {
+				args = append(args, "--listen", "127.0.0.1:0")
+			}
+			_, stderr, err := runBinHome(t, t.TempDir(), args...)
+			require.Error(t, err)
+			require.Contains(t, stderr, tc.want)
+			require.NoDirExists(t, dir)
+		})
+	}
+}
+
+func TestServeAuthDoesNotCreateHeadersOnStartupFailure(t *testing.T) {
+	// Invalid listen address must fail before touching disk.
+	absent := filepath.Join(t.TempDir(), "absent")
+	_, _, err := runBinHome(t, t.TempDir(), "serve", "--auth", "--data-dir", absent, "--listen", "0.0.0.0:4318")
+	require.Error(t, err)
+	require.NoDirExists(t, absent)
+
+	// A second serve --auth against a locked non-auth data dir must not leave otlp-headers behind.
+	dir := dataDir(t)
+	p := startServe(t, freeAddr(t), dir)
+	t.Cleanup(func() {
+		_ = p.cmd.Process.Signal(syscall.SIGTERM)
+		_ = p.wait(t)
+	})
+	_, _, err = runBinHome(t, t.TempDir(), "serve", "--auth", "--data-dir", dir, "--listen", "127.0.0.1:0")
+	require.Error(t, err)
+	require.NoFileExists(t, filepath.Join(dir, "otlp-headers"))
+
+	// A bind failure (port already in use) must not leave otlp-headers behind.
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	bindDir := dataDir(t)
+	_, _, err = runBinHome(t, t.TempDir(), "serve", "--auth", "--data-dir", bindDir, "--listen", ln.Addr().String())
+	require.Error(t, err)
+	require.NoFileExists(t, filepath.Join(bindDir, "otlp-headers"))
+}

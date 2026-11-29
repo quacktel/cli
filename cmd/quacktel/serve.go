@@ -44,6 +44,16 @@ type serveCmd struct {
 
 func (c *serveCmd) validate() error {
 	switch {
+	case c.MaxBody <= 0:
+		return fmt.Errorf("--max-body must be greater than 0, got %d", c.MaxBody)
+	case c.MaxInFlight <= 0:
+		return fmt.Errorf("--max-inflight must be greater than 0, got %d", c.MaxInFlight)
+	case c.BufferBytes <= 0:
+		return fmt.Errorf("--buffer-bytes must be greater than 0, got %d", c.BufferBytes)
+	case c.FlushInterval <= 0:
+		return fmt.Errorf("--flush-interval must be greater than 0, got %s", c.FlushInterval)
+	case c.MaxServices <= 0:
+		return fmt.Errorf("--max-services must be greater than 0, got %d", c.MaxServices)
 	case c.Retention <= 0:
 		return fmt.Errorf("--retention must be greater than 0, got %s", c.Retention)
 	case c.MaxDisk <= 0:
@@ -54,6 +64,9 @@ func (c *serveCmd) validate() error {
 		return fmt.Errorf("--seal-min-files must be at least 2, got %d", c.SealMinFiles)
 	case c.RetireGrace <= 0:
 		return fmt.Errorf("--retire-grace must be greater than 0, got %s", c.RetireGrace)
+	}
+	if _, err := receiver.CheckAddr(c.Listen, c.UnsafeBind); err != nil {
+		return err
 	}
 
 	return nil
@@ -95,14 +108,12 @@ func (c *serveCmd) Run(ctx context.Context, globals *Globals) error {
 		}
 	}
 
-	var token string
-	if c.Auth || c.UnsafeBind {
-		headers := filepath.Join(dir, otlpHeadersFile)
-		var err error
-		if token, err = loadOrCreateOTLPHeaders(headers); err != nil {
+	authOn := c.Auth || c.UnsafeBind
+	if authOn {
+		// Validate an existing headers file upfront, but wait until .lock is held and the listener is bound before creating a new one.
+		if _, err := paths.ReadOTLPHeaders(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		globals.Logger.InfoContext(ctx, "auth enabled", slog.String("headers_file", headers))
 	}
 
 	st, err := store.Open(ctx, store.Options{
@@ -120,6 +131,15 @@ func (c *serveCmd) Run(ctx context.Context, globals *Globals) error {
 	})
 	if err != nil {
 		return fmt.Errorf("failed to open store: %w", err)
+	}
+
+	var token string
+	var createHeaders bool
+	if authOn {
+		token, createHeaders, err = prepareAuthToken(dir)
+		if err != nil {
+			return errors.Join(err, st.Close())
+		}
 	}
 
 	var redacted atomic.Int64
@@ -155,31 +175,28 @@ func (c *serveCmd) Run(ctx context.Context, globals *Globals) error {
 		return errors.Join(fmt.Errorf("failed to start receiver: %w", err), st.Close())
 	}
 
+	if authOn {
+		headers := filepath.Join(dir, paths.OTLPHeadersFile)
+		if createHeaders {
+			if err := writeNewFile(headers, []byte("authorization=Bearer "+token+"\n")); err != nil {
+				return errors.Join(err, srv.Close(), st.Close())
+			}
+		}
+		globals.Logger.InfoContext(ctx, "auth enabled", slog.String("headers_file", headers))
+	}
+
 	globals.Logger.InfoContext(ctx, "serving", slog.String("addr", srv.Addr()), slog.String("data_dir", dir))
 
 	sw := &statsWriter{dir: dir, srv: srv, st: st, redacted: &redacted}
 	if err := sw.write(true); err != nil {
-		return errors.Join(err, st.Close())
+		return errors.Join(err, srv.Close(), st.Close())
 	}
 
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var wg sync.WaitGroup
 	wg.Go(func() { _ = st.Run(runCtx) })
-	wg.Go(func() {
-		t := time.NewTicker(c.FlushInterval)
-		defer t.Stop()
-		for {
-			select {
-			case <-runCtx.Done():
-				return
-			case <-t.C:
-				if err := sw.write(false); err != nil {
-					globals.Logger.WarnContext(runCtx, "failed to write stats", slog.Any("error", err))
-				}
-			}
-		}
-	})
+	wg.Go(func() { sw.run(runCtx, c.FlushInterval, globals.Logger) })
 
 	// The receiver drains in-flight requests before the store's final flush.
 	serveErr := srv.Serve(runCtx)
@@ -196,6 +213,21 @@ type statsWriter struct {
 	st       *store.Store
 	redacted *atomic.Int64
 	last     []byte
+}
+
+func (w *statsWriter) run(ctx context.Context, interval time.Duration, log *slog.Logger) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if err := w.write(false); err != nil {
+				log.WarnContext(ctx, "failed to write stats", slog.Any("error", err))
+			}
+		}
+	}
 }
 
 func (w *statsWriter) write(force bool) error {
@@ -279,38 +311,19 @@ func saveStats(dir string, sf statsFile) (err error) {
 
 const otlpHeadersFile = paths.OTLPHeadersFile
 
-var otlpHeadersFormat = paths.OTLPHeadersFormat
-
-// loadOrCreateOTLPHeaders keeps the file across restarts, because the gateway reads it only at startup.
-func loadOrCreateOTLPHeaders(path string) (string, error) {
+// prepareAuthToken reads an existing token or generates a new one in memory so disk stays untouched if binding fails.
+func prepareAuthToken(dir string) (token string, create bool, err error) {
+	token, err = paths.ReadOTLPHeaders(dir)
+	if err == nil {
+		return token, false, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", false, err
+	}
 	var raw [32]byte
 	_, _ = rand.Read(raw[:])
-	token := hex.EncodeToString(raw[:])
-	err := writeNewFile(path, []byte("authorization=Bearer "+token+"\n"))
-	if err == nil {
-		return token, nil
-	}
-	if !errors.Is(err, os.ErrExist) {
-		return "", err
-	}
 
-	info, err := os.Stat(path)
-	if err != nil {
-		return "", fmt.Errorf("failed to stat %s: %w", path, err)
-	}
-	if info.Mode().Perm()&^0o600 != 0 {
-		return "", fmt.Errorf("%s has mode %04o, want 0600 or stricter; run chmod 600 on it", path, info.Mode().Perm())
-	}
-	data, err := os.ReadFile(path) //nolint:gosec // fixed name inside the data dir
-	if err != nil {
-		return "", fmt.Errorf("failed to read %s: %w", path, err)
-	}
-	m := otlpHeadersFormat.FindStringSubmatch(string(data))
-	if m == nil {
-		return "", fmt.Errorf("%s is not in the form authorization=Bearer <64 hex characters>; delete it to create a new one", path)
-	}
-
-	return m[1], nil
+	return hex.EncodeToString(raw[:]), true, nil
 }
 
 // writeNewFile never leaves a partial file at path: the link fails with ErrExist if path already exists.

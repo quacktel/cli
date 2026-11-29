@@ -21,7 +21,11 @@ if [[ "$(mise --version 2>/dev/null | cut -d' ' -f1)" != "${MISE_VERSION}" ]]; t
   curl -fsSL --connect-timeout 10 --max-time 60 --retry 3 -o "${tmp}/mise.tar.gz" \
     "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-${asset}.tar.gz" ||
     exit "${retry_exit}"
-  echo "${sha}  ${tmp}/mise.tar.gz" | shasum -a 256 -c -
+  if command -v sha256sum >/dev/null 2>&1; then
+    echo "${sha}  ${tmp}/mise.tar.gz" | sha256sum -c -
+  else
+    echo "${sha}  ${tmp}/mise.tar.gz" | shasum -a 256 -c -
+  fi
   mkdir -p "${MISE_DATA_DIR}/bin"
   tar -xzf "${tmp}/mise.tar.gz" -C "${MISE_DATA_DIR}/bin" --strip-components=2 mise/bin/mise
 fi

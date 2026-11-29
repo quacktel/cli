@@ -44,6 +44,8 @@ type Config struct {
 	// Launchctl nil skips the launchd checks.
 	Launchctl service.Runner
 	HTTP      *http.Client
+	// ServiceErr carries a recorded-args validation error on PlistPath so doctor reports service: fail instead of aborting.
+	ServiceErr error
 }
 
 const (
@@ -81,33 +83,23 @@ func checkDataDir(cfg Config) Check {
 		return check("data_dir", Fail, "%v", err)
 	case !info.IsDir():
 		return check("data_dir", Fail, "%s is not a directory", cfg.DataDir)
-	case info.Mode().Perm() != 0o700:
-		return check("data_dir", Fail, "%s has mode %04o, want 0700; run chmod 700 on it", cfg.DataDir, info.Mode().Perm())
+	case info.Mode().Perm()&^0o700 != 0:
+		return check("data_dir", Fail, "%s has mode %04o, want 0700 or stricter; run chmod 700 on it", cfg.DataDir, info.Mode().Perm())
 	}
 
-	return check("data_dir", OK, "%s (0700)", cfg.DataDir)
+	return check("data_dir", OK, "%s (%04o)", cfg.DataDir, info.Mode().Perm())
 }
 
 func checkAuthHeaders(cfg Config) Check {
-	path := filepath.Join(cfg.DataDir, paths.OTLPHeadersFile)
-	info, err := os.Stat(path)
+	_, err := paths.ReadOTLPHeaders(cfg.DataDir)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return check("auth_headers", OK, "auth off")
 	case err != nil:
 		return check("auth_headers", Fail, "%v", err)
-	case info.Mode().Perm() != 0o600:
-		return check("auth_headers", Fail, "%s has mode %04o, want 0600", path, info.Mode().Perm())
-	}
-	data, err := os.ReadFile(path) //nolint:gosec // fixed name inside the data dir
-	if err != nil {
-		return check("auth_headers", Fail, "%v", err)
-	}
-	if !paths.OTLPHeadersFormat.Match(data) {
-		return check("auth_headers", Fail, "%s is not in the form authorization=Bearer <64 hex characters>", path)
 	}
 
-	return check("auth_headers", OK, "auth on (0600)")
+	return check("auth_headers", OK, "auth on")
 }
 
 func checkServeLock(cfg Config) Check {
@@ -172,8 +164,15 @@ func checkReceiver(ctx context.Context, cfg Config) Check {
 func checkService(ctx context.Context, cfg Config) Check {
 	brewPlist := filepath.Join(filepath.Dir(cfg.PlistPath), service.BrewLabel+".plist")
 	own, brew := exists(cfg.PlistPath), exists(brewPlist)
+	if own && cfg.ServiceErr != nil {
+		return check("service", Fail, "%v", cfg.ServiceErr)
+	}
 	switch {
 	case own && brew:
+		if _, err := service.ReadPlist(cfg.PlistPath); err != nil {
+			return check("service", Fail, "%v", err)
+		}
+
 		return check("service", Warn, "both %s and %s (brew services) are installed but only one serve can hold the data dir; remove one", cfg.Label, service.BrewLabel)
 	case brew:
 		return checkAgent(ctx, cfg, service.BrewLabel, brewPlist, "brew services restart quacktel")
@@ -198,6 +197,9 @@ func checkAgent(ctx context.Context, cfg Config, label, plistPath, fix string) C
 	}
 	if len(p.ProgramArguments) == 0 {
 		return check("service", Fail, "%s records no program arguments", plistPath)
+	}
+	if label == cfg.Label && cfg.ServiceErr != nil {
+		return check("service", Fail, "%v", cfg.ServiceErr)
 	}
 	recorded := p.ProgramArguments[0]
 	if _, err := os.Stat(recorded); err != nil {
@@ -278,7 +280,9 @@ func checkDisk(cfg Config, s stats, err error) Check {
 		return check("disk", Warn, "no usable stats.json")
 	}
 	used := fmt.Sprintf("%s of %s", humanBytes(s.BytesOnDisk), humanBytes(cfg.MaxDisk))
-	if cfg.MaxDisk > 0 && s.BytesOnDisk*100 >= cfg.MaxDisk*diskWarnPercent {
+	// Ceil(MaxDisk * diskWarnPercent / 100) without overflowing int64.
+	warnAt := (cfg.MaxDisk/100)*diskWarnPercent + ((cfg.MaxDisk%100)*diskWarnPercent+99)/100
+	if cfg.MaxDisk > 0 && s.BytesOnDisk >= warnAt {
 		return check("disk", Warn, "%s, at least %d%% of the cap", used, diskWarnPercent)
 	}
 
