@@ -835,7 +835,8 @@ func TestServeAuthDoesNotCreateHeadersOnStartupFailure(t *testing.T) {
 	require.Error(t, err)
 	require.NoFileExists(t, filepath.Join(dir, "otlp-headers"))
 
-	// A bind failure (port already in use) must not leave otlp-headers behind.
+	// A bind failure (port already in use) must not leave a newly created otlp-headers behind,
+	// and must preserve a pre-existing otlp-headers file.
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = ln.Close() })
@@ -843,4 +844,13 @@ func TestServeAuthDoesNotCreateHeadersOnStartupFailure(t *testing.T) {
 	_, _, err = runBinHome(t, t.TempDir(), "serve", "--auth", "--data-dir", bindDir, "--listen", ln.Addr().String())
 	require.Error(t, err)
 	require.NoFileExists(t, filepath.Join(bindDir, "otlp-headers"))
+
+	existing := "authorization=Bearer " + strings.Repeat("a", 64) + "\n"
+	existingPath := filepath.Join(bindDir, "otlp-headers")
+	require.NoError(t, os.WriteFile(existingPath, []byte(existing), 0o600))
+	_, _, err = runBinHome(t, t.TempDir(), "serve", "--auth", "--data-dir", bindDir, "--listen", ln.Addr().String())
+	require.Error(t, err)
+	got, err := os.ReadFile(existingPath)
+	require.NoError(t, err)
+	require.Equal(t, existing, string(got))
 }
