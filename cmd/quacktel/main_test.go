@@ -841,8 +841,9 @@ func TestServeAuthDoesNotCreateHeadersOnStartupFailure(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = ln.Close() })
 	bindDir := dataDir(t)
-	_, _, err = runBinHome(t, t.TempDir(), "serve", "--auth", "--data-dir", bindDir, "--listen", ln.Addr().String())
+	_, stderr, err := runBinHome(t, t.TempDir(), "serve", "--auth", "--data-dir", bindDir, "--listen", ln.Addr().String())
 	require.Error(t, err)
+	require.NotContains(t, stderr, "auth enabled")
 	require.NoFileExists(t, filepath.Join(bindDir, "otlp-headers"))
 
 	existing := "authorization=Bearer " + strings.Repeat("a", 64) + "\n"

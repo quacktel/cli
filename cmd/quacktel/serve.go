@@ -140,7 +140,6 @@ func (c *serveCmd) Run(ctx context.Context, globals *Globals) error {
 		if err != nil {
 			return errors.Join(err, st.Close())
 		}
-		globals.Logger.InfoContext(ctx, "auth enabled", slog.String("headers_file", filepath.Join(dir, paths.OTLPHeadersFile)))
 	}
 
 	var redacted atomic.Int64
@@ -180,6 +179,9 @@ func (c *serveCmd) Run(ctx context.Context, globals *Globals) error {
 		return errors.Join(fmt.Errorf("failed to start receiver: %w", err), st.Close())
 	}
 
+	if authOn {
+		globals.Logger.InfoContext(ctx, "auth enabled", slog.String("headers_file", filepath.Join(dir, paths.OTLPHeadersFile)))
+	}
 	globals.Logger.InfoContext(ctx, "serving", slog.String("addr", srv.Addr()), slog.String("data_dir", dir))
 
 	sw := &statsWriter{dir: dir, srv: srv, st: st, redacted: &redacted}
