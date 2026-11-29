@@ -17,6 +17,7 @@ func TestKeyMatching(t *testing.T) {
 		"http.request.header.x-auth-token", "csrftoken", "github_token", "auth_token_value", "Authorization",
 		"X-API-KEY", "api_key", "password", "client_secret", "cookie", "aws_credentials", "bearer_auth",
 		"k8s.io/secret", "vault.hashicorp.com/auth-token", "http/authorization", "org/api-key",
+		"*_secret", "*x_token", "my_secret*key", "authorization*x", "db.password*prod",
 	}
 	kept := []string{
 		"input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens", "cache_creation_5m_tokens",

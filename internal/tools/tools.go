@@ -207,7 +207,7 @@ func normalizeRows(res engine.Result, truncated *bool) []map[string]any {
 	return rows
 }
 
-// rowSize counts a marshal failure as oversized; rows came from the database, so it cannot fail in practice.
+// rowSize counts an unexpected marshal failure as oversized so fitBudget drops the row.
 func rowSize(m map[string]any) int {
 	b, err := json.Marshal(m)
 	if err != nil {
@@ -323,6 +323,14 @@ func normalize(v any, truncated *bool) any {
 		return orderedMap(&x, truncated)
 	case *duckdb.OrderedMap:
 		return orderedMap(x, truncated)
+	case duckdb.Union:
+		return duckdb.Union{Tag: x.Tag, Value: normalize(x.Value, truncated)}
+	case *duckdb.Union:
+		if x == nil {
+			return nil
+		}
+
+		return duckdb.Union{Tag: x.Tag, Value: normalize(x.Value, truncated)}
 	case map[string]any:
 		out := make(map[string]any, len(x))
 		for k, e := range x {

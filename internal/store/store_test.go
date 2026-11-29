@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/plog"
@@ -403,6 +405,12 @@ func TestFlushAfterCloseIsNoOp(t *testing.T) {
 	require.NoError(t, err)
 	_, _, err = s.AppendLogs(t.Context(), logsFor("svc"))
 	require.NoError(t, err)
-	require.NoError(t, s.Close())
+
+	// Force Close's final flush to fail so a pending batch is left behind and released by Close.
+	s.writeParquet = func(string, arrow.RecordBatch) (int64, error) { return 0, errors.New("boom") }
+	require.ErrorContains(t, s.Close(), "boom")
+
+	s.writeParquet = writeParquet
 	require.NoError(t, s.Flush(t.Context()))
+	require.Empty(t, parquetFiles(t, dataDir))
 }
