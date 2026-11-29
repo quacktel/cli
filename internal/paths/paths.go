@@ -57,7 +57,7 @@ func ReadOTLPHeaders(dir string) (string, error) {
 	}
 	m := OTLPHeadersFormat.FindStringSubmatch(string(data))
 	if m == nil {
-		return "", fmt.Errorf("%s is not in the form authorization=Bearer <64 hex characters>", path)
+		return "", fmt.Errorf("%s is not in the form authorization=Bearer <64 hex characters>; delete it to create a new one", path)
 	}
 
 	return m[1], nil

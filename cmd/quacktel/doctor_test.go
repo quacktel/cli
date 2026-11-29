@@ -144,6 +144,47 @@ func TestDoctorBrokenPlistReportsServiceFail(t *testing.T) {
 			require.Equal(t, "fail", checks["service"].Status)
 		})
 	}
+
+	// Broken own plist must still fail when the brew services plist also exists.
+	t.Run("broken own plist with brew plist", func(t *testing.T) {
+		home := t.TempDir()
+		dir := dataDir(t)
+		label := randomLabel(t)
+		agentsDir := filepath.Join(home, "Library", "LaunchAgents")
+		require.NoError(t, os.MkdirAll(agentsDir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(agentsDir, label+".plist"), []byte("<plist><broken"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(agentsDir, "homebrew.mxcl.quacktel.plist"), []byte("<plist/>"), 0o644))
+
+		out, stderr, err := runBinHome(t, home, "doctor", "--label", label, "--data-dir", dir, "--listen", "127.0.0.1:1", "--json")
+		var ee *exec.ExitError
+		require.ErrorAs(t, err, &ee)
+		require.Empty(t, stderr)
+		checks := byName(t, out)
+		require.Equal(t, "fail", checks["service"].Status)
+	})
+
+	// Valid --data-dir recorded alongside an invalid flag should still be probed by the other checks.
+	t.Run("keeps parsed data-dir on validation failure", func(t *testing.T) {
+		home := t.TempDir()
+		dir := dataDir(t)
+		label := randomLabel(t)
+		plist := filepath.Join(home, "Library", "LaunchAgents", label+".plist")
+		require.NoError(t, os.MkdirAll(filepath.Dir(plist), 0o755))
+		body := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>` + label + `</string>
+<key>ProgramArguments</key><array><string>` + binPath + `</string><string>serve</string><string>--auth</string><string>--data-dir=` + dir + `</string><string>--flush-interval=0s</string></array>
+</dict></plist>`
+		require.NoError(t, os.WriteFile(plist, []byte(body), 0o644))
+
+		out, stderr, err := runBinHome(t, home, "doctor", "--label", label, "--json")
+		var ee *exec.ExitError
+		require.ErrorAs(t, err, &ee)
+		require.Empty(t, stderr)
+		checks := byName(t, out)
+		require.Equal(t, "fail", checks["service"].Status)
+		require.Contains(t, checks["data_dir"].Detail, dir)
+	})
 }
 
 func TestDoctorRejectsNonPositiveMaxDisk(t *testing.T) {

@@ -47,8 +47,12 @@ trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
 
 use_gh=0
-if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
-  use_gh=1
+if command -v gh >/dev/null 2>&1; then
+  if gh auth status --hostname github.com --active >/dev/null 2>&1; then
+    use_gh=1
+  else
+    echo "note: gh is not authenticated for github.com; falling back to curl (skipping GitHub release attestation)" >&2
+  fi
 fi
 bundle="${tmp}/${asset}.sigstore.json"
 if [ "${use_gh}" -eq 1 ]; then

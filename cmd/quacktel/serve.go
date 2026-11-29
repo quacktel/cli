@@ -109,11 +109,9 @@ func (c *serveCmd) Run(ctx context.Context, globals *Globals) error {
 	}
 
 	authOn := c.Auth || c.UnsafeBind
-	var token string
 	if authOn {
-		// Validate an existing headers file upfront, but wait until .lock is held before creating a new one.
-		var err error
-		if token, err = paths.ReadOTLPHeaders(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
+		// Validate an existing headers file upfront, but wait until .lock is held and the listener is bound before creating a new one.
+		if _, err := paths.ReadOTLPHeaders(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 	}
@@ -135,13 +133,13 @@ func (c *serveCmd) Run(ctx context.Context, globals *Globals) error {
 		return fmt.Errorf("failed to open store: %w", err)
 	}
 
+	var token string
+	var createHeaders bool
 	if authOn {
-		if token == "" {
-			if token, err = loadOrCreateOTLPHeaders(dir); err != nil {
-				return errors.Join(err, st.Close())
-			}
+		token, createHeaders, err = prepareAuthToken(dir)
+		if err != nil {
+			return errors.Join(err, st.Close())
 		}
-		globals.Logger.InfoContext(ctx, "auth enabled", slog.String("headers_file", filepath.Join(dir, paths.OTLPHeadersFile)))
 	}
 
 	var redacted atomic.Int64
@@ -175,6 +173,16 @@ func (c *serveCmd) Run(ctx context.Context, globals *Globals) error {
 	}, receiver.Sinks{Logs: sink, Traces: traces})
 	if err != nil {
 		return errors.Join(fmt.Errorf("failed to start receiver: %w", err), st.Close())
+	}
+
+	if authOn {
+		headers := filepath.Join(dir, paths.OTLPHeadersFile)
+		if createHeaders {
+			if err := writeNewFile(headers, []byte("authorization=Bearer "+token+"\n")); err != nil {
+				return errors.Join(err, srv.Close(), st.Close())
+			}
+		}
+		globals.Logger.InfoContext(ctx, "auth enabled", slog.String("headers_file", headers))
 	}
 
 	globals.Logger.InfoContext(ctx, "serving", slog.String("addr", srv.Addr()), slog.String("data_dir", dir))
@@ -303,21 +311,19 @@ func saveStats(dir string, sf statsFile) (err error) {
 
 const otlpHeadersFile = paths.OTLPHeadersFile
 
-// loadOrCreateOTLPHeaders keeps the file across restarts, because the gateway reads it only at startup.
-func loadOrCreateOTLPHeaders(dir string) (string, error) {
-	path := filepath.Join(dir, paths.OTLPHeadersFile)
+// prepareAuthToken reads an existing token or generates a new one in memory so disk stays untouched if binding fails.
+func prepareAuthToken(dir string) (token string, create bool, err error) {
+	token, err = paths.ReadOTLPHeaders(dir)
+	if err == nil {
+		return token, false, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", false, err
+	}
 	var raw [32]byte
 	_, _ = rand.Read(raw[:])
-	token := hex.EncodeToString(raw[:])
-	err := writeNewFile(path, []byte("authorization=Bearer "+token+"\n"))
-	if err == nil {
-		return token, nil
-	}
-	if !errors.Is(err, os.ErrExist) {
-		return "", err
-	}
 
-	return paths.ReadOTLPHeaders(dir)
+	return hex.EncodeToString(raw[:]), true, nil
 }
 
 // writeNewFile never leaves a partial file at path: the link fails with ErrExist if path already exists.

@@ -324,3 +324,19 @@ func TestDoctorDiskLargeMaxDiskNoOverflow(t *testing.T) {
 	require.Equal(t, OK, checkDisk(cfg, stats{BytesOnDisk: math.MaxInt64 / 2}, nil).Status)
 	require.Equal(t, Warn, checkDisk(cfg, stats{BytesOnDisk: math.MaxInt64}, nil).Status)
 }
+
+func TestDoctorBrokenOwnPlistFailsWithBrewPlist(t *testing.T) {
+	home := t.TempDir()
+	agents := filepath.Join(home, "Library", "LaunchAgents")
+	own := filepath.Join(agents, "dev.quacktel.serve.plist")
+	brew := filepath.Join(agents, service.BrewLabel+".plist")
+	write(t, own, "<plist><broken", 0o644)
+	write(t, brew, "<plist/>", 0o644)
+
+	c := checkService(t.Context(), Config{PlistPath: own, Label: "dev.quacktel.serve"})
+	require.Equal(t, Fail, c.Status)
+
+	c = checkService(t.Context(), Config{PlistPath: own, Label: "dev.quacktel.serve", ServiceErr: errors.New("bad args")})
+	require.Equal(t, Fail, c.Status)
+	require.Contains(t, c.Detail, "bad args")
+}

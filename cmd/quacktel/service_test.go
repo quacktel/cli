@@ -47,6 +47,7 @@ func TestServiceInstallRejectsBadArgs(t *testing.T) {
 		{"disable auth", []string{"--auth=false"}, "requires --auth"},
 		{"unknown flag", []string{"--bogus"}, "unknown flag"},
 		{"non-loopback", []string{"--listen", "0.0.0.0:4318"}, "non-loopback"},
+		{"out-of-range port", []string{"--listen", "127.0.0.1:99999"}, "invalid port"},
 		{"help is not a flag", []string{"--help"}, "unknown flag"},
 	}
 	for _, tt := range tests {

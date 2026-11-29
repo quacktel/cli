@@ -791,19 +791,27 @@ func TestQueryCannotReadHeadersFile(t *testing.T) {
 	require.NotContains(t, stdout, "Bearer")
 }
 
-func TestServeRejectsNonPositiveFlags(t *testing.T) {
-	for _, flag := range [][]string{
-		{"--flush-interval", "0s"},
-		{"--max-body", "0"},
-		{"--max-inflight", "0"},
-		{"--buffer-bytes", "0"},
-		{"--max-services", "0"},
+func TestServeRejectsInvalidStartupFlags(t *testing.T) {
+	for _, tc := range []struct {
+		flag []string
+		want string
+	}{
+		{[]string{"--flush-interval", "0s"}, "--flush-interval"},
+		{[]string{"--max-body", "0"}, "--max-body"},
+		{[]string{"--max-inflight", "0"}, "--max-inflight"},
+		{[]string{"--buffer-bytes", "0"}, "--buffer-bytes"},
+		{[]string{"--max-services", "0"}, "--max-services"},
+		{[]string{"--listen", "127.0.0.1:99999"}, "invalid port"},
 	} {
-		t.Run(flag[0], func(t *testing.T) {
+		t.Run(tc.flag[0], func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "absent")
-			_, stderr, err := runBinHome(t, t.TempDir(), append([]string{"serve", "--auth", "--data-dir", dir, "--listen", "127.0.0.1:0"}, flag...)...)
+			args := append([]string{"serve", "--auth", "--data-dir", dir}, tc.flag...)
+			if tc.flag[0] != "--listen" {
+				args = append(args, "--listen", "127.0.0.1:0")
+			}
+			_, stderr, err := runBinHome(t, t.TempDir(), args...)
 			require.Error(t, err)
-			require.Contains(t, stderr, flag[0])
+			require.Contains(t, stderr, tc.want)
 			require.NoDirExists(t, dir)
 		})
 	}
@@ -826,4 +834,13 @@ func TestServeAuthDoesNotCreateHeadersOnStartupFailure(t *testing.T) {
 	_, _, err = runBinHome(t, t.TempDir(), "serve", "--auth", "--data-dir", dir, "--listen", "127.0.0.1:0")
 	require.Error(t, err)
 	require.NoFileExists(t, filepath.Join(dir, "otlp-headers"))
+
+	// A bind failure (port already in use) must not leave otlp-headers behind.
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	bindDir := dataDir(t)
+	_, _, err = runBinHome(t, t.TempDir(), "serve", "--auth", "--data-dir", bindDir, "--listen", ln.Addr().String())
+	require.Error(t, err)
+	require.NoFileExists(t, filepath.Join(bindDir, "otlp-headers"))
 }

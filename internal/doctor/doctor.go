@@ -164,8 +164,15 @@ func checkReceiver(ctx context.Context, cfg Config) Check {
 func checkService(ctx context.Context, cfg Config) Check {
 	brewPlist := filepath.Join(filepath.Dir(cfg.PlistPath), service.BrewLabel+".plist")
 	own, brew := exists(cfg.PlistPath), exists(brewPlist)
+	if own && cfg.ServiceErr != nil {
+		return check("service", Fail, "%v", cfg.ServiceErr)
+	}
 	switch {
 	case own && brew:
+		if _, err := service.ReadPlist(cfg.PlistPath); err != nil {
+			return check("service", Fail, "%v", err)
+		}
+
 		return check("service", Warn, "both %s and %s (brew services) are installed but only one serve can hold the data dir; remove one", cfg.Label, service.BrewLabel)
 	case brew:
 		return checkAgent(ctx, cfg, service.BrewLabel, brewPlist, "brew services restart quacktel")

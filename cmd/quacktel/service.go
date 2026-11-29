@@ -60,10 +60,10 @@ func parseServeArgs(args []string) (serveCmd, error) {
 		return serveCmd{}, fmt.Errorf("invalid serve arguments: %w", err)
 	}
 	if !probe.Serve.Auth {
-		return serveCmd{}, errors.New("the background service requires --auth")
+		return probe.Serve, errors.New("the background service requires --auth")
 	}
 	if err := probe.Serve.validate(); err != nil {
-		return serveCmd{}, err
+		return probe.Serve, err
 	}
 
 	return probe.Serve, nil
@@ -80,7 +80,7 @@ func explicitFlags(kctx *kong.Context) map[string]bool {
 	return explicit
 }
 
-// recordedServe parses the serve flags recorded in the installed plist; ok is false when none is installed.
+// recordedServe parses the serve flags recorded in the installed plist; ok is true whenever flags parsed (even if validation failed).
 func recordedServe(m *service.Manager) (rec serveCmd, ok bool, err error) {
 	p, err := service.ReadPlist(m.PlistPath())
 	if errors.Is(err, os.ErrNotExist) {
@@ -96,7 +96,7 @@ func recordedServe(m *service.Manager) (rec serveCmd, ok bool, err error) {
 	}
 	rec, err = parseServeArgs(p.ProgramArguments[i+1:])
 	if err != nil {
-		return serveCmd{}, false, fmt.Errorf("invalid recorded arguments in %s: %w", m.PlistPath(), err)
+		return rec, rec.Listen != "", fmt.Errorf("invalid recorded arguments in %s: %w", m.PlistPath(), err)
 	}
 
 	return rec, true, nil

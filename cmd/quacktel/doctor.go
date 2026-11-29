@@ -38,18 +38,15 @@ func (c *doctorCmd) Run(ctx context.Context, kctx *kong.Context, w io.Writer) er
 	m := &service.Manager{Label: c.Label, Home: home, UID: os.Getuid()}
 
 	explicit := explicitFlags(kctx)
-	var serviceErr error
-	rec, ok, recErr := recordedServe(m)
-	if recErr != nil {
-		serviceErr = recErr
-	} else if ok {
+	rec, ok, serviceErr := recordedServe(m)
+	if ok {
 		if !explicit["data-dir"] && rec.DataDir != "" {
 			c.DataDir = rec.DataDir
 		}
-		if !explicit["listen"] {
+		if !explicit["listen"] && rec.Listen != "" {
 			c.Listen = rec.Listen
 		}
-		if !explicit["max-disk"] {
+		if !explicit["max-disk"] && rec.MaxDisk > 0 {
 			c.MaxDisk = rec.MaxDisk
 		}
 	}

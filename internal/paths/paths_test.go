@@ -76,4 +76,5 @@ func TestReadOTLPHeaders(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte("bad\n"), 0o600))
 	_, err = ReadOTLPHeaders(dir)
 	require.ErrorContains(t, err, "64 hex")
+	require.ErrorContains(t, err, "delete it to create a new one")
 }

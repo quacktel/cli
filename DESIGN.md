@@ -467,12 +467,14 @@ It uses the same connection and guardrails as `sql`.
   `bootstrap` fail with "Bootstrap failed: 5", and `plutil` doesn't catch it, so
   `Render` rewrites them.
 - **Domain:** the agent loads into `gui/<uid>`.
-  - `install` writes the plist, runs `bootout` (ignoring failure, so a stale
-    loaded copy doesn't block it), waits until `launchctl print` reports the job
-    gone (polling every 100ms, up to 10s), then runs `bootstrap`. launchd fails
-    `bootstrap` with status 5 while it is still tearing a running job down, so
-    `bootstrap` is also retried up to 5 times with backoff, only on status 5.
-    Running it again upgrades the agent in place.
+  - `install` validates the log dir mode (`0700` or stricter), writes the plist,
+    runs `bootout` (ignoring failure, so a stale loaded copy doesn't block it),
+    waits until `launchctl print` reports the job gone (polling every 100ms, up
+    to 10s, failing immediately on unexpected `launchctl print` errors), then
+    runs `bootstrap`. launchd fails `bootstrap` with status 5 while it is still
+    tearing a running job down, so `bootstrap` is also retried up to 5 times
+    with backoff, only on status 5. Running it again upgrades the agent in
+    place.
   - `install` refuses a binary under the OS temp dir or a `go-build` path (for
     example from `go run`), because the agent would crash-loop once it is
     deleted. The hidden `--allow-temp-binary` flag is for tests.
@@ -481,9 +483,10 @@ It uses the same connection and guardrails as `sql`.
     removes the plist.
   - `status` parses `launchctl print`.
 - **Passthrough:** flags after `--` go to `serve`. They are checked up front by
-  parsing them into `serveCmd`, running `validate()` and `receiver.CheckAddr`,
-  so a typo fails at install, not at the first launchd restart. The agent always
-  runs with `--auth`, because it has no terminal to prompt on. A relative
+  parsing them into `serveCmd` and running `validate()` (which includes
+  `receiver.CheckAddr`), so a typo or invalid port fails at install, not at the
+  first launchd restart. The agent always runs with `--auth` (and rejects
+  `--auth=false`), because it has no terminal to prompt on. A relative
   `--data-dir` is recorded as an absolute path, because launchd runs with cwd `/`.
   A binary under a Homebrew `Cellar/<formula>/<version>/` is recorded by its
   `opt/<formula>/` symlink, because `brew upgrade` deletes the versioned dir.
@@ -501,17 +504,22 @@ It uses the same connection and guardrails as `sql`.
 `STATUS CHECK DETAIL` table (or a JSON array of `{name, status, detail}`) and
 exits 1 if any check fails. Without flags it uses the installed agent's
 recorded `--data-dir`, `--listen` and `--max-disk`; flags given explicitly win.
+If the installed plist cannot be parsed or records invalid `serve` flags,
+`doctor` reports `service: fail` in its normal output rather than aborting
+(keeping any recorded flag values that parsed, or falling back to defaults when
+the plist cannot be parsed).
 It never mutates state; the flock probe releases immediately. Checks, in order:
 
-1. `data_dir`: exists with mode 0700.
-2. `auth_headers`: `otlp-headers`, if present, is 0600 and well formed; absent
-   means auth is off.
+1. `data_dir`: exists with mode 0700 or stricter.
+2. `auth_headers`: `otlp-headers`, if present, is 0600 or stricter and well
+   formed; absent means auth is off.
 3. `serve_lock`: the flock on `.lock` is held, so a `serve` owns the data dir.
 4. `receiver`: `GET /v1/logs` returns 405 with `Allow: POST`.
-5. `service`: the plist's binary exists and matches the running one (warn if
-   not), and launchd reports the agent loaded and running. Without quacktel's
-   own agent it checks the `brew services` agent (`homebrew.mxcl.quacktel`)
-   instead, and warns if both are installed.
+5. `service`: the plist parses with valid `serve` flags, its binary exists and
+   matches the running one (warn if not), and launchd reports the agent loaded
+   and running. Without quacktel's own agent it checks the `brew services` agent
+   (`homebrew.mxcl.quacktel`) instead; when both are installed, a broken own
+   plist still fails and otherwise it warns.
 6. `stats`: `write_errors` or `disk_cap_exceeded` fail; `pending_batches` or
    `responses_429` warn. The counters reset when `serve` restarts.
 7. `disk`: warns at 80% of `--max-disk`.
@@ -674,10 +682,12 @@ cosign verify-blob-attestation --type slsaprovenance1 \
   quacktel_<os>_<arch>.tar.gz
 ```
 
-`install.sh` always checks the SHA-256, adds `gh release verify-asset` when `gh`
-is present and the release is immutable, and the cosign check when `cosign` is
-present and the release has a bundle. A check that runs and fails is fatal.
-It installs to `~/.local/bin` (`--prefix` overrides).
+`install.sh` always checks the SHA-256, uses `gh` (and adds `gh release
+verify-asset` on immutable releases) when `gh` is present and authenticated for
+`github.com` (falling back to `curl` with a stderr note otherwise), and runs
+the cosign check when `cosign` is present and the release has a bundle. A check
+that runs and fails is fatal. It installs to `~/.local/bin` (`--prefix`
+overrides).
 
 **Decisions and findings (M6, v0.2.0-rc.1 to rc.3):**
 
