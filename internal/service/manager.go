@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/quacktel/cli/internal/paths"
 )
 
 // Runner runs launchctl with args and returns its combined output.
@@ -76,8 +78,8 @@ func (m *Manager) Install(ctx context.Context, args []string) error {
 	if err := os.MkdirAll(filepath.Dir(m.PlistPath()), 0o755); err != nil { //nolint:gosec // launchd must be able to traverse LaunchAgents
 		return fmt.Errorf("failed to create LaunchAgents dir: %w", err)
 	}
-	if err := os.MkdirAll(m.LogDir(), 0o700); err != nil {
-		return fmt.Errorf("failed to create log dir: %w", err)
+	if err := paths.EnsureDir(m.LogDir()); err != nil {
+		return fmt.Errorf("failed to prepare log dir: %w", err)
 	}
 	data, err := Render(Plist{
 		Label:            m.Label,
@@ -148,9 +150,12 @@ func (m *Manager) bootoutAndWait(ctx context.Context) error {
 	timeout := orDefault(m.waitTimeout, defaultWaitTimeout)
 	deadline := time.Now().Add(timeout)
 	for {
-		out, _ := m.run(ctx, "print", m.target())
+		out, err := m.run(ctx, "print", m.target())
 		if notLoaded.Match(out) {
 			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("failed to query %s while waiting for unload: %w: %s", m.Label, err, strings.TrimSpace(string(out)))
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()

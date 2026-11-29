@@ -40,3 +40,25 @@ func EnsureDir(path string) error {
 const OTLPHeadersFile = "otlp-headers"
 
 var OTLPHeadersFormat = regexp.MustCompile(`^authorization=Bearer ([0-9a-f]{64})\n$`)
+
+// ReadOTLPHeaders checks that <dir>/otlp-headers is 0600 or stricter and returns its bearer token.
+func ReadOTLPHeaders(dir string) (string, error) {
+	path := filepath.Join(dir, OTLPHeadersFile)
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", fmt.Errorf("failed to stat %s: %w", path, err)
+	}
+	if info.Mode().Perm()&^0o600 != 0 {
+		return "", fmt.Errorf("%s has mode %04o, want 0600 or stricter; run chmod 600 on it", path, info.Mode().Perm())
+	}
+	data, err := os.ReadFile(path) //nolint:gosec // fixed name inside the data dir
+	if err != nil {
+		return "", fmt.Errorf("failed to read %s: %w", path, err)
+	}
+	m := OTLPHeadersFormat.FindStringSubmatch(string(data))
+	if m == nil {
+		return "", fmt.Errorf("%s is not in the form authorization=Bearer <64 hex characters>", path)
+	}
+
+	return m[1], nil
+}

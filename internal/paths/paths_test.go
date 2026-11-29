@@ -3,6 +3,7 @@ package paths
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -48,4 +49,31 @@ func TestEnsureDirRejectsFile(t *testing.T) {
 	f := filepath.Join(t.TempDir(), "f")
 	require.NoError(t, os.WriteFile(f, nil, 0o600))
 	require.Error(t, EnsureDir(f))
+}
+
+func TestReadOTLPHeaders(t *testing.T) {
+	dir := t.TempDir()
+	_, err := ReadOTLPHeaders(dir)
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	token := strings.Repeat("ab", 32)
+	path := filepath.Join(dir, OTLPHeadersFile)
+	require.NoError(t, os.WriteFile(path, []byte("authorization=Bearer "+token+"\n"), 0o600))
+	got, err := ReadOTLPHeaders(dir)
+	require.NoError(t, err)
+	require.Equal(t, token, got)
+
+	require.NoError(t, os.Chmod(path, 0o400))
+	got, err = ReadOTLPHeaders(dir)
+	require.NoError(t, err)
+	require.Equal(t, token, got)
+
+	require.NoError(t, os.Chmod(path, 0o644))
+	_, err = ReadOTLPHeaders(dir)
+	require.ErrorContains(t, err, "0644")
+
+	require.NoError(t, os.Chmod(path, 0o600))
+	require.NoError(t, os.WriteFile(path, []byte("bad\n"), 0o600))
+	_, err = ReadOTLPHeaders(dir)
+	require.ErrorContains(t, err, "64 hex")
 }

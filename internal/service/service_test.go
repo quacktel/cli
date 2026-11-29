@@ -286,3 +286,28 @@ func TestStatusOtherErrorFails(t *testing.T) {
 	_, err := newManager(t, f).Status(t.Context())
 	require.ErrorContains(t, err, "boom")
 }
+
+func TestInstallRejectsWideLogDir(t *testing.T) {
+	f := &fakeRunner{}
+	m := newManager(t, f)
+	require.NoError(t, os.MkdirAll(m.LogDir(), 0o755))
+	require.NoError(t, os.Chmod(m.LogDir(), 0o755))
+
+	err := m.Install(t.Context(), []string{"/bin/q", "serve", "--auth"})
+	require.ErrorContains(t, err, "0755")
+	require.Empty(t, f.calls)
+}
+
+func TestBootoutAndWaitPropagatesUnexpectedPrintError(t *testing.T) {
+	f := &fakeRunner{reply: map[string]fakeReply{
+		"print": {out: "permission denied", err: errors.New("exit status 1")},
+	}}
+	m := newManager(t, f)
+	m.waitTimeout = 5 * time.Second
+
+	start := time.Now()
+	err := m.Install(t.Context(), []string{"/bin/q"})
+	require.ErrorContains(t, err, "permission denied")
+	require.Less(t, time.Since(start), time.Second)
+	require.Equal(t, 1, countCalls(f, "print"))
+}

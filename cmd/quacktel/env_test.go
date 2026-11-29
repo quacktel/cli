@@ -28,6 +28,10 @@ func TestEnvListen(t *testing.T) {
 	out, err := runBin(t, "env", "--listen", "127.0.0.1:9999")
 	require.NoError(t, err)
 	require.Contains(t, out, "export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:9999\n")
+
+	out, err = runBin(t, "env", "--listen", "[::1]:4318")
+	require.NoError(t, err)
+	require.Contains(t, out, "export OTEL_EXPORTER_OTLP_ENDPOINT='http://[::1]:4318'\n")
 }
 
 func TestEnvClaudeCode(t *testing.T) {
@@ -104,6 +108,11 @@ func TestEnvAuth(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal([]byte(out), &cfg))
 	require.Equal(t, "authorization=Bearer "+token, cfg.Env["OTEL_EXPORTER_OTLP_HEADERS"])
+
+	// Wide permissions on otlp-headers must be rejected by env --auth too.
+	require.NoError(t, os.Chmod(filepath.Join(dir, otlpHeadersFile), 0o644))
+	_, err = runBin(t, "env", "--auth", "--data-dir", dir)
+	require.Error(t, err)
 }
 
 func TestEnvAuthReadsInstalledServiceDataDir(t *testing.T) {

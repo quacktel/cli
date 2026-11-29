@@ -165,6 +165,8 @@ func isLoopback(host string) bool {
 
 func (s *Server) Addr() string { return s.ln.Addr().String() }
 
+func (s *Server) Close() error { return s.ln.Close() }
+
 // Serve blocks until ctx is done, then shuts down gracefully.
 func (s *Server) Serve(ctx context.Context) error {
 	errc := make(chan error, 1)

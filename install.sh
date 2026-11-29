@@ -11,8 +11,22 @@ prefix="${HOME}/.local"
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --version) version="$2"; shift 2 ;;
-    --prefix) prefix="$2"; shift 2 ;;
+    --version)
+      if [ $# -lt 2 ]; then
+        echo "missing value for --version" >&2
+        exit 1
+      fi
+      version="$2"
+      shift 2
+      ;;
+    --prefix)
+      if [ $# -lt 2 ]; then
+        echo "missing value for --prefix" >&2
+        exit 1
+      fi
+      prefix="$2"
+      shift 2
+      ;;
     -h | --help) echo "usage: install.sh [--version vX.Y.Z] [--prefix DIR]"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 1 ;;
   esac
@@ -27,10 +41,17 @@ esac
 
 asset="quacktel_${target}.tar.gz"
 tmp="$(mktemp -d)"
-trap 'rm -rf "${tmp}"' EXIT
+cleanup() { rm -rf "${tmp}"; }
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
 
+use_gh=0
+if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+  use_gh=1
+fi
 bundle="${tmp}/${asset}.sigstore.json"
-if command -v gh >/dev/null 2>&1; then
+if [ "${use_gh}" -eq 1 ]; then
   if [ "${version}" = "latest" ]; then
     tag="$(gh release view --repo "${repo}" --json tagName --jq .tagName)"
   else
@@ -63,7 +84,7 @@ fi
 verified="checksum"
 
 # GitHub signs immutable releases itself, so this proves the archive was published in that release.
-if command -v gh >/dev/null 2>&1 && gh release verify-asset --help >/dev/null 2>&1 &&
+if [ "${use_gh}" -eq 1 ] && gh release verify-asset --help >/dev/null 2>&1 &&
   [ "$(gh release view "${tag}" --repo "${repo}" --json isImmutable --jq .isImmutable)" = "true" ]; then
   if ! gh release verify-asset "${tag}" "${tmp}/${asset}" --repo "${repo}" >/dev/null; then
     echo "release attestation check failed for ${asset}" >&2

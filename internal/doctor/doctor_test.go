@@ -3,6 +3,7 @@ package doctor
 import (
 	"context"
 	"errors"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -60,9 +61,13 @@ func TestDoctorAuthHeaders(t *testing.T) {
 	write(t, path, good, 0o600)
 	require.Equal(t, OK, checkAuthHeaders(cfg).Status)
 
-	write(t, path, good, 0o644)
+	require.NoError(t, os.Chmod(path, 0o400))
+	require.Equal(t, OK, checkAuthHeaders(cfg).Status)
+
+	require.NoError(t, os.Chmod(path, 0o644))
 	require.Equal(t, Fail, checkAuthHeaders(cfg).Status)
 
+	require.NoError(t, os.Chmod(path, 0o600))
 	write(t, path, "authorization=Bearer nothex\n", 0o600)
 	require.Equal(t, Fail, checkAuthHeaders(cfg).Status)
 }
@@ -312,4 +317,10 @@ func TestDoctorRunOrderAndReadOnly(t *testing.T) {
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
 	require.Empty(t, entries, "doctor must not write to the data dir")
+}
+
+func TestDoctorDiskLargeMaxDiskNoOverflow(t *testing.T) {
+	cfg := Config{MaxDisk: math.MaxInt64}
+	require.Equal(t, OK, checkDisk(cfg, stats{BytesOnDisk: math.MaxInt64 / 2}, nil).Status)
+	require.Equal(t, Warn, checkDisk(cfg, stats{BytesOnDisk: math.MaxInt64}, nil).Status)
 }

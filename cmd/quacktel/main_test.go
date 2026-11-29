@@ -790,3 +790,40 @@ func TestQueryCannotReadHeadersFile(t *testing.T) {
 	require.Error(t, err)
 	require.NotContains(t, stdout, "Bearer")
 }
+
+func TestServeRejectsNonPositiveFlags(t *testing.T) {
+	for _, flag := range [][]string{
+		{"--flush-interval", "0s"},
+		{"--max-body", "0"},
+		{"--max-inflight", "0"},
+		{"--buffer-bytes", "0"},
+		{"--max-services", "0"},
+	} {
+		t.Run(flag[0], func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "absent")
+			_, stderr, err := runBinHome(t, t.TempDir(), append([]string{"serve", "--auth", "--data-dir", dir, "--listen", "127.0.0.1:0"}, flag...)...)
+			require.Error(t, err)
+			require.Contains(t, stderr, flag[0])
+			require.NoDirExists(t, dir)
+		})
+	}
+}
+
+func TestServeAuthDoesNotCreateHeadersOnStartupFailure(t *testing.T) {
+	// Invalid listen address must fail before touching disk.
+	absent := filepath.Join(t.TempDir(), "absent")
+	_, _, err := runBinHome(t, t.TempDir(), "serve", "--auth", "--data-dir", absent, "--listen", "0.0.0.0:4318")
+	require.Error(t, err)
+	require.NoDirExists(t, absent)
+
+	// A second serve --auth against a locked non-auth data dir must not leave otlp-headers behind.
+	dir := dataDir(t)
+	p := startServe(t, freeAddr(t), dir)
+	t.Cleanup(func() {
+		_ = p.cmd.Process.Signal(syscall.SIGTERM)
+		_ = p.wait(t)
+	})
+	_, _, err = runBinHome(t, t.TempDir(), "serve", "--auth", "--data-dir", dir, "--listen", "127.0.0.1:0")
+	require.Error(t, err)
+	require.NoFileExists(t, filepath.Join(dir, "otlp-headers"))
+}

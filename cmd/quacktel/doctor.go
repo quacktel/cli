@@ -38,11 +38,11 @@ func (c *doctorCmd) Run(ctx context.Context, kctx *kong.Context, w io.Writer) er
 	m := &service.Manager{Label: c.Label, Home: home, UID: os.Getuid()}
 
 	explicit := explicitFlags(kctx)
-	rec, ok, err := recordedServe(m)
-	if err != nil {
-		return err
-	}
-	if ok {
+	var serviceErr error
+	rec, ok, recErr := recordedServe(m)
+	if recErr != nil {
+		serviceErr = recErr
+	} else if ok {
 		if !explicit["data-dir"] && rec.DataDir != "" {
 			c.DataDir = rec.DataDir
 		}
@@ -52,6 +52,9 @@ func (c *doctorCmd) Run(ctx context.Context, kctx *kong.Context, w io.Writer) er
 		if !explicit["max-disk"] {
 			c.MaxDisk = rec.MaxDisk
 		}
+	}
+	if c.MaxDisk <= 0 {
+		return fmt.Errorf("--max-disk must be greater than 0, got %d", c.MaxDisk)
 	}
 	if c.DataDir == "" {
 		if c.DataDir, err = paths.DataDir(); err != nil {
@@ -64,13 +67,14 @@ func (c *doctorCmd) Run(ctx context.Context, kctx *kong.Context, w io.Writer) er
 		return err
 	}
 	checks := doctor.Run(ctx, doctor.Config{
-		DataDir:   c.DataDir,
-		Listen:    c.Listen,
-		MaxDisk:   c.MaxDisk,
-		PlistPath: m.PlistPath(),
-		Label:     c.Label,
-		Exe:       exe,
-		Launchctl: service.DefaultRunner,
+		DataDir:    c.DataDir,
+		Listen:     c.Listen,
+		MaxDisk:    c.MaxDisk,
+		PlistPath:  m.PlistPath(),
+		Label:      c.Label,
+		Exe:        exe,
+		Launchctl:  service.DefaultRunner,
+		ServiceErr: serviceErr,
 	})
 
 	if err := writeChecks(w, checks, c.JSON); err != nil {
