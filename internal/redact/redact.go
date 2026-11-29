@@ -1,7 +1,7 @@
 package redact
 
 import (
-	"path"
+	"slices"
 	"strings"
 
 	"go.opentelemetry.io/collector/pdata/pcommon"
@@ -21,7 +21,7 @@ type Redactor struct {
 }
 
 func New(globs []string) *Redactor {
-	return &Redactor{globs: globs}
+	return &Redactor{globs: slices.Clone(globs)}
 }
 
 func Default() *Redactor {
@@ -68,11 +68,40 @@ func (r *Redactor) match(key string) bool {
 	// Hyphens fold to underscores so header-style keys like X-API-KEY match *api_key*.
 	key = strings.ReplaceAll(strings.ToLower(key), "-", "_")
 	for _, g := range r.globs {
-		if ok, _ := path.Match(g, key); ok {
+		if globMatch(g, key) {
 			return true
 		}
 	}
+
 	return false
+}
+
+// globMatch matches * and ? across all characters including '/'; path.Match stops * at '/'.
+func globMatch(pattern, s string) bool {
+	pi, si := 0, 0
+	starIdx, matchIdx := -1, 0
+	for si < len(s) {
+		switch {
+		case pi < len(pattern) && pattern[pi] == '*':
+			starIdx = pi
+			matchIdx = si
+			pi++
+		case pi < len(pattern) && (pattern[pi] == '?' || pattern[pi] == s[si]):
+			pi++
+			si++
+		case starIdx != -1:
+			pi = starIdx + 1
+			matchIdx++
+			si = matchIdx
+		default:
+			return false
+		}
+	}
+	for pi < len(pattern) && pattern[pi] == '*' {
+		pi++
+	}
+
+	return pi == len(pattern)
 }
 
 func (r *Redactor) attrs(m pcommon.Map) int {

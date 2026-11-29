@@ -762,10 +762,6 @@ Not reused: Substrait, Participle SQL, and the custom executor.
   received, so agents using the MCP tools see unredacted bodies. Mitigations
   are clear docs, `0700` permissions, retention and `mcp --service`. Value
   scanning is a v0.2 candidate.
-- **`text` filters treat `%` and `_` as wildcards:** `search_logs` `text` and
-  `find_spans` `name` use `ILIKE`, so those characters match more than
-  themselves. This widens a match but can't reach other data. Escaping is
-  future work.
 - **`env --auth` prints the bearer token** to stdout, so avoid pasting its
   output into logs or shared terminals.
 - **Tool output can still be large:** strings are cut at 2000 characters and

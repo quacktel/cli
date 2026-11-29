@@ -74,6 +74,13 @@ func (s *Store) Flush(ctx context.Context) error {
 	s.mm.Lock()
 	defer s.mm.Unlock()
 
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	if closed {
+		return nil
+	}
+
 	return s.flush(ctx)
 }
 
@@ -255,7 +262,7 @@ func (s *Store) retain(now time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	r := &retirer{deleteAfter: now.Add(s.opts.RetireGrace), prev: map[*service]manifest.Manifest{}}
+	r := &retirer{deleteAfter: now.UTC().Add(s.opts.RetireGrace), prev: map[*service]manifest.Manifest{}}
 	cutoff := now.Add(-s.opts.Retention)
 	var total int64
 	for _, sv := range s.services {
@@ -270,11 +277,11 @@ func (s *Store) retain(now time.Time) error {
 	}
 
 	openHour := now.UTC().Truncate(time.Hour)
-	s.capExceeded = false
+	capExceeded := false
 	for total > s.opts.MaxDiskBytes {
 		sv, dir := s.oldestClosedPartition(openHour)
 		if sv == nil {
-			s.capExceeded = true
+			capExceeded = true
 			s.log.Warn("disk cap exceeded by the open hour alone, refusing writes", "bytes", total, "max_bytes", s.opts.MaxDiskBytes)
 
 			break
@@ -289,6 +296,13 @@ func (s *Store) retain(now time.Time) error {
 			errs = append(errs, fmt.Errorf("failed to publish retention for service %q: %w", m.ServiceName, err))
 		}
 	}
+	var remaining int64
+	for _, sv := range s.services {
+		for _, f := range sv.manifest.Files {
+			remaining += f.Bytes
+		}
+	}
+	s.capExceeded = capExceeded || remaining > s.opts.MaxDiskBytes
 
 	return errors.Join(errs...)
 }
@@ -446,11 +460,13 @@ func (s *Store) Close() error {
 		for _, b := range sv.builders {
 			b.Release()
 		}
+		clear(sv.builders)
 		for _, batches := range sv.pending {
 			for _, p := range batches {
 				p.rec.Release()
 			}
 		}
+		clear(sv.pending)
 	}
 
 	return errors.Join(err, s.unlock())

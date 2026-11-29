@@ -23,13 +23,17 @@ const (
 
 const multiStmtMsg = "missing context for multi-statement query"
 
-var ErrNotSelect = errors.New("only a single SELECT statement is allowed")
+var (
+	ErrNotSelect = errors.New("only a single SELECT statement is allowed")
+	// ErrQuery marks DuckDB prepare or execution failures caused by the caller's SQL.
+	ErrQuery = errors.New("query failed")
+)
 
 type Options struct {
 	AllowedDir string
 	// DataDir, when set, builds the logs and spans views from its manifests; unscoped, AllowedDir must lie within <DataDir>/services.
 	DataDir string
-	// Service scopes the views to one service; AllowedDir must then contain that service's directory.
+	// Service scopes the views to one service; AllowedDir must then equal that service's directory.
 	Service     string
 	MemoryLimit string
 	Threads     int
@@ -67,6 +71,10 @@ func Open(ctx context.Context, opts Options) (*Engine, error) {
 		opts.Timeout = defaultTimeout
 	}
 
+	if opts.AllowedDir == "" {
+		return nil, errors.New("allowed dir is required")
+	}
+
 	var scopedDir string
 	switch {
 	case opts.Service != "":
@@ -75,8 +83,8 @@ func Open(ctx context.Context, opts Options) (*Engine, error) {
 		}
 		scopedDir = filepath.Join(opts.DataDir, "services", manifest.ServiceDir(opts.Service))
 		// DataDir may sit outside AllowedDir because manifests are read with Go, not DuckDB.
-		if !within(opts.AllowedDir, scopedDir) {
-			return nil, fmt.Errorf("service dir %s is outside allowed dir %s", scopedDir, opts.AllowedDir)
+		if filepath.Clean(opts.AllowedDir) != filepath.Clean(scopedDir) {
+			return nil, fmt.Errorf("scoped allowed dir %s must equal service dir %s", opts.AllowedDir, scopedDir)
 		}
 	case opts.DataDir != "" && !within(filepath.Join(opts.DataDir, "services"), opts.AllowedDir):
 		return nil, fmt.Errorf("allowed dir %s must be the services dir under %s or lie within it", opts.AllowedDir, opts.DataDir)
@@ -144,7 +152,7 @@ func (e *Engine) Query(ctx context.Context, query string, maxRows int, args ...a
 
 	rows, err := conn.QueryContext(ctx, query, args...)
 	if err != nil {
-		return Result{}, fmt.Errorf("failed to run query: %w", err)
+		return Result{}, fmt.Errorf("%w: failed to run query: %w", ErrQuery, err)
 	}
 	defer rows.Close()
 
@@ -171,7 +179,7 @@ func (e *Engine) Query(ctx context.Context, query string, maxRows int, args ...a
 		res.Rows = append(res.Rows, vals)
 	}
 	if err := rows.Err(); err != nil {
-		return Result{}, fmt.Errorf("failed to read rows: %w", err)
+		return Result{}, fmt.Errorf("%w: failed to read rows: %w", ErrQuery, err)
 	}
 
 	return res, nil
@@ -203,7 +211,7 @@ func requireSelect(conn *sql.Conn, query string) error {
 			return fmt.Errorf("%w: multiple statements", ErrNotSelect)
 		}
 
-		return fmt.Errorf("failed to prepare query: %w", err)
+		return fmt.Errorf("%w: failed to prepare query: %w", ErrQuery, err)
 	}
 	if typ != duckdb.STATEMENT_TYPE_SELECT {
 		return ErrNotSelect

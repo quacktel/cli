@@ -141,7 +141,12 @@ func TestViewsEmptyDataDir(t *testing.T) {
 	for _, f := range table.SpansSchema().Fields() {
 		want = append(want, f.Name)
 	}
+	want = append(want, "date", "hour")
 	require.Equal(t, want, got)
+
+	res, err = e.Query(t.Context(), "SELECT count(*) FROM logs WHERE date = DATE '2026-11-20' AND hour = 13", 10)
+	require.NoError(t, err)
+	require.Equal(t, [][]any{{int64(0)}}, res.Rows)
 }
 
 func TestViewsRefreshOnManifestChange(t *testing.T) {
@@ -261,4 +266,19 @@ func TestScopedWithoutDataIsEmpty(t *testing.T) {
 	res, err := e.Query(t.Context(), "SELECT count(*) FROM logs", 10)
 	require.NoError(t, err)
 	require.Equal(t, [][]any{{int64(0)}}, res.Rows)
+}
+
+func TestScopedIgnoresCorruptOtherServiceManifest(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o700))
+	writeStoreServices(t, dir, "alpha", "beta")
+
+	betaManifest := filepath.Join(dir, "services", manifest.ServiceDir("beta"), manifest.Name)
+	require.NoError(t, os.WriteFile(betaManifest, []byte("{corrupt"), 0o600))
+
+	e := openScoped(t, dir, "alpha")
+	res, err := e.Query(t.Context(), "SELECT service_name FROM logs", 10)
+	require.NoError(t, err)
+	require.Equal(t, [][]any{{"alpha"}}, res.Rows)
 }

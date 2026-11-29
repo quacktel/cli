@@ -16,11 +16,13 @@ func TestKeyMatching(t *testing.T) {
 		"token", "access_token", "refresh_token", "id_token", "session_token", "X-Auth-Token", "x-csrf-token",
 		"http.request.header.x-auth-token", "csrftoken", "github_token", "auth_token_value", "Authorization",
 		"X-API-KEY", "api_key", "password", "client_secret", "cookie", "aws_credentials", "bearer_auth",
+		"k8s.io/secret", "vault.hashicorp.com/auth-token", "http/authorization", "org/api-key",
+		"*_secret", "*x_token", "my_secret*key", "authorization*x", "db.password*prod",
 	}
 	kept := []string{
 		"input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens", "cache_creation_5m_tokens",
 		"total_tokens", "pre_tokens", "post_tokens", "token_count", "max_tokens", "cost_usd", "session.id",
-		"prompt_length", "tokenizer",
+		"prompt_length", "tokenizer", "k8s.io/input_tokens", "http/method",
 	}
 	for _, k := range redacted {
 		t.Run("redacted/"+k, func(t *testing.T) {
@@ -118,4 +120,15 @@ func TestTraces(t *testing.T) {
 	require.EqualValues(t, 200, v.Int())
 	require.Equal(t, "token=abc", sp.Status().Message())
 	require.Equal(t, "password=hunter2", sp.Name())
+}
+
+func TestNewClonesGlobs(t *testing.T) {
+	globs := []string{"*secret*"}
+	r := redact.New(globs)
+	globs[0] = "*other*"
+
+	ld := plog.NewLogs()
+	lr := ld.ResourceLogs().AppendEmpty().ScopeLogs().AppendEmpty().LogRecords().AppendEmpty()
+	lr.Attributes().PutStr("app/secret", "s")
+	require.Equal(t, 1, r.Logs(ld))
 }

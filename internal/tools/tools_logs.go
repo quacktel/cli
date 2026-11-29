@@ -85,7 +85,7 @@ func (r *Runner) SearchLogs(ctx context.Context, in SearchLogsInput) (Rows, erro
 		q.add("AND severity_number >= ?", n)
 	}
 	if in.Text != "" {
-		q.add("AND body ILIKE '%' || ? || '%'", in.Text)
+		q.add("AND contains(lower(body), lower(?))", in.Text)
 	}
 	if in.Regex != "" {
 		// DuckDB uses RE2, whose syntax Go's regexp shares.
@@ -158,7 +158,7 @@ func (r *Runner) FindSpans(ctx context.Context, in FindSpansInput) (Rows, error)
 		q.add("AND service_name = ?", svc)
 	}
 	if in.Name != "" {
-		q.add("AND name ILIKE '%' || ? || '%'", in.Name)
+		q.add("AND contains(lower(name), lower(?))", in.Name)
 	}
 	if in.Kind != "" {
 		q.add("AND kind = ?", in.Kind)

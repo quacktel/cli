@@ -2,6 +2,7 @@ package tools_test
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -9,9 +10,12 @@ import (
 	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/collector/pdata/pcommon"
+	"go.opentelemetry.io/collector/pdata/ptrace"
 
 	"github.com/quacktel/cli/internal/engine"
 	"github.com/quacktel/cli/internal/manifest"
+	"github.com/quacktel/cli/internal/store"
 	"github.com/quacktel/cli/internal/tools"
 	"github.com/quacktel/cli/internal/tools/toolstest"
 )
@@ -553,4 +557,86 @@ func TestSQL(t *testing.T) {
 		_, err := r.SQL(t.Context(), tools.SQLInput{Query: q})
 		require.ErrorIs(t, err, tools.ErrInput, q)
 	}
+}
+
+func TestLiteralSubstringMatching(t *testing.T) {
+	r := newRunner(t, "")
+	for _, needle := range []string{"%", "_"} {
+		rows, err := r.SearchLogs(t.Context(), tools.SearchLogsInput{Text: needle})
+		require.NoError(t, err)
+		require.Empty(t, rows.Rows, "SearchLogs text=%q should not act as wildcard", needle)
+
+		spans, err := r.FindSpans(t.Context(), tools.FindSpansInput{Name: needle})
+		require.NoError(t, err)
+		require.Empty(t, spans.Rows, "FindSpans name=%q should not act as wildcard", needle)
+	}
+}
+
+func TestSQLNonFiniteFloats(t *testing.T) {
+	r := newRunner(t, "")
+	rows, err := r.SQL(t.Context(), tools.SQLInput{Query: "SELECT 'nan'::DOUBLE AS a, 'inf'::DOUBLE AS b, '-inf'::DOUBLE AS c, union_value(x := 'nan'::DOUBLE) AS u"})
+	require.NoError(t, err)
+	require.False(t, rows.Truncated)
+	require.Len(t, rows.Rows, 1)
+	require.Equal(t, "NaN", rows.Rows[0]["a"])
+	require.Equal(t, "+Inf", rows.Rows[0]["b"])
+	require.Equal(t, "-Inf", rows.Rows[0]["c"])
+	b, err := json.Marshal(rows)
+	require.NoError(t, err)
+	require.Contains(t, string(b), `"value":"NaN"`)
+}
+
+func TestGetTraceBudgetIncludesDepth(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o700))
+	s, err := store.Open(t.Context(), store.Options{DataDir: dir, Now: func() time.Time { return toolstest.Now }})
+	require.NoError(t, err)
+	tid := [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	td := ptrace.NewTraces()
+	rs := td.ResourceSpans().AppendEmpty()
+	rs.Resource().Attributes().PutStr("service.name", "svc")
+	spans := rs.ScopeSpans().AppendEmpty().Spans()
+	for i := range 150 {
+		sp := spans.AppendEmpty()
+		sp.SetTraceID(tid)
+		sp.SetSpanID([8]byte{byte(i >> 8), byte(i + 1)})
+		if i > 0 {
+			sp.SetParentSpanID([8]byte{byte((i - 1) >> 8), byte(i)})
+		}
+		sp.SetName("span-" + strings.Repeat("a", 80))
+		sp.SetStartTimestamp(pcommon.NewTimestampFromTime(toolstest.Now.Add(time.Duration(i) * time.Millisecond)))
+		sp.SetEndTimestamp(pcommon.NewTimestampFromTime(toolstest.Now.Add(time.Duration(i+1) * time.Millisecond)))
+	}
+	_, _, err = s.AppendTraces(t.Context(), td)
+	require.NoError(t, err)
+	require.NoError(t, s.Flush(t.Context()))
+	require.NoError(t, s.Close())
+
+	r := newRunnerDir(t, dir, "")
+	out, err := r.GetTrace(t.Context(), tools.GetTraceInput{TraceID: "0102030405060708090a0b0c0d0e0f10"})
+	require.NoError(t, err)
+	require.True(t, out.Truncated)
+	require.NotEmpty(t, out.Spans)
+
+	total := 0
+	for _, row := range out.Spans {
+		require.Contains(t, row, "depth")
+		require.NotNil(t, row["event_names"])
+		b, merr := json.Marshal(row)
+		require.NoError(t, merr)
+		total += len(b) + 1
+	}
+	require.LessOrEqual(t, total, 40000)
+}
+
+func TestSQLInternalErrorNotErrInput(t *testing.T) {
+	dir := toolstest.Fixture(t)
+	r := newRunnerDir(t, dir, "")
+
+	corrupt := filepath.Join(dir, "services", manifest.ServiceDir("agent"), manifest.Name)
+	require.NoError(t, os.WriteFile(corrupt, []byte("{corrupt"), 0o600))
+
+	_, err := r.SQL(t.Context(), tools.SQLInput{Query: "SELECT 1"})
+	require.Error(t, err)
+	require.NotErrorIs(t, err, tools.ErrInput)
 }
