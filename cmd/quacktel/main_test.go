@@ -344,13 +344,13 @@ func TestServeAuth(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 	token := readToken(t, dir)
-	require.NotContains(t, p.stderr.String(), token)
-	require.Contains(t, p.stderr.String(), "otlp-headers")
 
 	require.Equal(t, http.StatusUnauthorized, post(t, url, "application/json", body))
 	require.Equal(t, http.StatusOK, post(t, url, "application/json", body, "Authorization", "Bearer "+token))
 	require.NoError(t, p.cmd.Process.Signal(syscall.SIGTERM))
 	require.NoError(t, p.wait(t), p.stderr.String())
+	require.NotContains(t, p.stderr.String(), token)
+	require.Contains(t, p.stderr.String(), "otlp-headers")
 
 	raw, err := os.ReadFile(filepath.Join(dir, "stats.json"))
 	require.NoError(t, err)
