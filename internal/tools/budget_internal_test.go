@@ -34,3 +34,17 @@ func TestFitBudgetCutsSecondSetWhenFirstFits(t *testing.T) {
 	require.NotEmpty(t, second)
 	require.Less(t, len(second), 10)
 }
+
+func TestAddDepthsIgnoresEmptySpanID(t *testing.T) {
+	spans := []map[string]any{
+		{"span_id": "", "parent_span_id": ""},
+		{"span_id": "root", "parent_span_id": nil},
+		{"span_id": "child", "parent_span_id": "root"},
+		{"span_id": "grandchild", "parent_span_id": "child"},
+	}
+	addDepths(spans)
+	require.Equal(t, 0, spans[0]["depth"])
+	require.Equal(t, 0, spans[1]["depth"])
+	require.Equal(t, 1, spans[2]["depth"])
+	require.Equal(t, 2, spans[3]["depth"])
+}

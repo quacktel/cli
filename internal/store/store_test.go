@@ -224,6 +224,16 @@ func TestReconcile(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, dst.Close())
 
+	// Unexpected non-tail parquet files must not be adopted into the manifest.
+	unexpected := filepath.Join(filepath.Dir(orig), "unexpected.parquet")
+	_, err = src.Seek(0, io.SeekStart)
+	require.NoError(t, err)
+	udst, err := os.OpenFile(unexpected, os.O_CREATE|os.O_WRONLY, 0o600)
+	require.NoError(t, err)
+	_, err = io.Copy(udst, src)
+	require.NoError(t, err)
+	require.NoError(t, udst.Close())
+
 	s2, err := Open(t.Context(), Options{DataDir: dataDir})
 	require.NoError(t, err)
 	require.NoError(t, s2.Close())
@@ -234,6 +244,7 @@ func TestReconcile(t *testing.T) {
 	for _, f := range m.Files {
 		require.EqualValues(t, 1, f.Rows)
 	}
+	require.FileExists(t, unexpected)
 }
 
 func TestOpenDeletesRetired(t *testing.T) {
@@ -264,6 +275,7 @@ func TestOpenDeletesRetired(t *testing.T) {
 	require.Empty(t, got.Retired)
 	require.Empty(t, parquetFiles(t, dataDir))
 	require.Equal(t, m.Generation+1, got.Generation)
+	require.NoDirExists(t, filepath.Join(svcDir, "logs", "date=2026-11-20"))
 }
 
 func TestLock(t *testing.T) {
@@ -362,4 +374,35 @@ func TestReceiveTimePartition(t *testing.T) {
 	require.Contains(t, files[0], filepath.Join("date=2026-11-20", "hour=13"))
 	// Match the partition, not "2001", because t.TempDir names carry random digits.
 	require.NotContains(t, files[0], "date=2001")
+}
+
+func TestEmptyResourceDoesNotAdmitService(t *testing.T) {
+	s := openStore(t, Options{MaxServices: 1})
+
+	emptyLogs := plog.NewLogs()
+	emptyLogs.ResourceLogs().AppendEmpty().Resource().Attributes().PutStr("service.name", "ghost-a")
+	rl := emptyLogs.ResourceLogs().AppendEmpty()
+	rl.Resource().Attributes().PutStr("service.name", "ghost-b")
+	rl.ScopeLogs().AppendEmpty()
+	rejected, msg, err := s.AppendLogs(t.Context(), emptyLogs)
+	require.NoError(t, err)
+	require.Zero(t, rejected)
+	require.Empty(t, msg)
+	require.Zero(t, s.Stats().Services)
+
+	rejected, msg, err = s.AppendLogs(t.Context(), logsFor("real"))
+	require.NoError(t, err)
+	require.Zero(t, rejected)
+	require.Empty(t, msg)
+	require.Equal(t, 1, s.Stats().Services)
+}
+
+func TestFlushAfterCloseIsNoOp(t *testing.T) {
+	dataDir := newDataDir(t)
+	s, err := Open(t.Context(), Options{DataDir: dataDir, Now: func() time.Time { return fixedNow }})
+	require.NoError(t, err)
+	_, _, err = s.AppendLogs(t.Context(), logsFor("svc"))
+	require.NoError(t, err)
+	require.NoError(t, s.Close())
+	require.NoError(t, s.Flush(t.Context()))
 }

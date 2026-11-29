@@ -235,6 +235,7 @@ func (s *Store) load(dir string) error {
 		if err := removeFile(dir, r.Path); err != nil {
 			return err
 		}
+		pruneEmptyDirs(dir, r.Path)
 		s.stats.FilesRetired++
 	}
 	m.Retired = nil
@@ -284,6 +285,9 @@ func reconcile(dir, signal string, listed map[string]bool) ([]manifest.File, err
 		if strings.HasPrefix(d.Name(), sealedPrefix) || strings.HasPrefix(d.Name(), hourPrefix) {
 			orphans = append(orphans, path)
 
+			return nil
+		}
+		if !strings.HasPrefix(d.Name(), tailPrefix) {
 			return nil
 		}
 		mf, err := describe(path, rel, signal)
@@ -397,12 +401,17 @@ func (s *Store) AppendTraces(_ context.Context, td ptrace.Traces) (int64, string
 	rss := td.ResourceSpans()
 	for i := range rss.Len() {
 		rs := rss.At(i)
+		sss := rs.ScopeSpans()
+		var n int64
+		for j := range sss.Len() {
+			n += int64(sss.At(j).Spans().Len())
+		}
+		if n == 0 {
+			continue
+		}
 		sv, ok := s.admit(table.ServiceName(rs.Resource()))
 		if !ok {
-			sss := rs.ScopeSpans()
-			for j := range sss.Len() {
-				rejected += int64(sss.At(j).Spans().Len())
-			}
+			rejected += n
 
 			continue
 		}
@@ -410,7 +419,6 @@ func (s *Store) AppendTraces(_ context.Context, td ptrace.Traces) (int64, string
 			sv.builders[signalSpans] = table.NewSpansBuilder(s.mem)
 		}
 		b := sv.builders[signalSpans].(*table.SpansBuilder)
-		sss := rs.ScopeSpans()
 		for j := range sss.Len() {
 			ss := sss.At(j)
 			spans := ss.Spans()
@@ -451,12 +459,17 @@ func (s *Store) AppendLogs(_ context.Context, ld plog.Logs) (int64, string, erro
 	rls := ld.ResourceLogs()
 	for i := range rls.Len() {
 		rl := rls.At(i)
+		sls := rl.ScopeLogs()
+		var n int64
+		for j := range sls.Len() {
+			n += int64(sls.At(j).LogRecords().Len())
+		}
+		if n == 0 {
+			continue
+		}
 		sv, ok := s.admit(table.ServiceName(rl.Resource()))
 		if !ok {
-			sls := rl.ScopeLogs()
-			for j := range sls.Len() {
-				rejected += int64(sls.At(j).LogRecords().Len())
-			}
+			rejected += n
 
 			continue
 		}
@@ -464,7 +477,6 @@ func (s *Store) AppendLogs(_ context.Context, ld plog.Logs) (int64, string, erro
 			sv.builders[signalLogs] = table.NewLogsBuilder(s.mem)
 		}
 		b := sv.builders[signalLogs].(*table.LogsBuilder)
-		sls := rl.ScopeLogs()
 		for j := range sls.Len() {
 			sl := sls.At(j)
 			recs := sl.LogRecords()

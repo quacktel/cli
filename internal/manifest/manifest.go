@@ -72,13 +72,21 @@ func Write(tmpDir, path string, m Manifest) error {
 
 	tmpPath := filepath.Join(tmpDir, "manifest-"+ulid.Make().String()+".json")
 	if err := writeSynced(tmpPath, data); err != nil {
-		return errors.Join(err, os.Remove(tmpPath))
+		return errors.Join(err, removeIfExists(tmpPath))
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
-		return errors.Join(fmt.Errorf("failed to publish manifest: %w", err), os.Remove(tmpPath))
+		return errors.Join(fmt.Errorf("failed to publish manifest: %w", err), removeIfExists(tmpPath))
 	}
 
 	return SyncDir(filepath.Dir(path))
+}
+
+func removeIfExists(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+
+	return nil
 }
 
 // Glob reads every service manifest under dataDir; a missing services dir means none.

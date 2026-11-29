@@ -2,7 +2,10 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"fmt"
+
+	"github.com/quacktel/cli/internal/engine"
 )
 
 const (
@@ -68,13 +71,13 @@ func (r *Runner) GetTrace(ctx context.Context, in GetTraceInput) (TraceOutput, e
 		logs = normalizeRows(lres, &truncated)
 	}
 
-	attrsDropped, rowsDropped := fitBudget(maxResultChars, true, &spans, &logs)
 	addDepths(spans)
 	for _, s := range spans {
 		if s["event_names"] == nil {
 			s["event_names"] = []any{}
 		}
 	}
+	attrsDropped, rowsDropped := fitBudget(maxResultChars, true, &spans, &logs)
 
 	return TraceOutput{Spans: spans, Logs: logs, Truncated: truncated || attrsDropped || rowsDropped, Note: budgetNote(attrsDropped, rowsDropped)}, nil
 }
@@ -83,22 +86,27 @@ func addDepths(spans []map[string]any) {
 	parents := make(map[string]string, len(spans))
 	for _, s := range spans {
 		id, _ := s["span_id"].(string)
+		if id == "" {
+			continue
+		}
 		parent, _ := s["parent_span_id"].(string)
 		parents[id] = parent
 	}
 	for _, s := range spans {
 		id, _ := s["span_id"].(string)
 		depth := 0
-		for cur := parents[id]; ; cur = parents[cur] {
-			if _, ok := parents[cur]; !ok {
-				break
-			}
-			depth++
-			// A walk longer than the span count means a parent cycle.
-			if depth > len(spans) {
-				depth = 0
+		if id != "" {
+			for cur := parents[id]; cur != ""; cur = parents[cur] {
+				if _, ok := parents[cur]; !ok {
+					break
+				}
+				depth++
+				// A walk longer than the span count means a parent cycle.
+				if depth > len(spans) {
+					depth = 0
 
-				break
+					break
+				}
 			}
 		}
 		s["depth"] = depth
@@ -119,9 +127,12 @@ func (r *Runner) SQL(ctx context.Context, in SQLInput) (Rows, error) {
 		if ctx.Err() != nil {
 			return Rows{}, fmt.Errorf("query cancelled: %w", err)
 		}
-
 		// Guard rejections, syntax and permission errors all come from the caller's SQL, so the agent should see them.
-		return Rows{}, fmt.Errorf("%w: %w", ErrInput, err)
+		if errors.Is(err, engine.ErrNotSelect) || errors.Is(err, engine.ErrQuery) {
+			return Rows{}, fmt.Errorf("%w: %w", ErrInput, err)
+		}
+
+		return Rows{}, fmt.Errorf("failed to run sql: %w", err)
 	}
 
 	return sqlRows(res), nil

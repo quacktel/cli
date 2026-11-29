@@ -37,18 +37,6 @@ func within(root, dir string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// scoped keeps only the service's own manifest; the name check guards against a manifest copied into the wrong directory.
-func scoped(loaded []manifest.Loaded, dir, service string) []manifest.Loaded {
-	var out []manifest.Loaded
-	for _, l := range loaded {
-		if l.Dir == dir && l.Manifest.ServiceName == service {
-			out = append(out, l)
-		}
-	}
-
-	return out
-}
-
 // fingerprint changes whenever a manifest is added, removed or rewritten.
 // Retention can remove a service between Glob and Stat, so a vanished manifest drops that service rather than failing the query.
 func fingerprint(loaded []manifest.Loaded) (string, []manifest.Loaded, error) {
@@ -78,12 +66,22 @@ func (e *Engine) refresh(ctx context.Context) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	loaded, err := manifest.Glob(e.dataDir)
-	if err != nil {
-		return fmt.Errorf("failed to read manifests: %w", err)
-	}
+	var loaded []manifest.Loaded
 	if e.scopedDir != "" {
-		loaded = scoped(loaded, e.scopedDir, e.service)
+		m, err := manifest.Read(filepath.Join(e.scopedDir, manifest.Name))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("failed to read manifest: %w", err)
+		}
+		// The name check guards against a manifest copied into the wrong directory.
+		if err == nil && m.ServiceName == e.service {
+			loaded = []manifest.Loaded{{Dir: e.scopedDir, Manifest: m}}
+		}
+	} else {
+		var err error
+		loaded, err = manifest.Glob(e.dataDir)
+		if err != nil {
+			return fmt.Errorf("failed to read manifests: %w", err)
+		}
 	}
 	fp, loaded, err := fingerprint(loaded)
 	if err != nil {
@@ -119,7 +117,7 @@ func buildViews(ctx context.Context, db *sql.DB, loaded []manifest.Loaded) error
 			if err != nil {
 				return fmt.Errorf("failed to build %s columns: %w", v.name, err)
 			}
-			stmt = fmt.Sprintf("CREATE OR REPLACE VIEW %s AS SELECT %s LIMIT 0", v.name, cols)
+			stmt = fmt.Sprintf(`CREATE OR REPLACE VIEW %s AS SELECT %s, NULL::DATE AS "date", NULL::BIGINT AS "hour" LIMIT 0`, v.name, cols)
 		} else {
 			quoted := make([]string, len(paths))
 			for i, p := range paths {

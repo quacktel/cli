@@ -2,6 +2,7 @@ package tools_test
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -553,4 +554,42 @@ func TestSQL(t *testing.T) {
 		_, err := r.SQL(t.Context(), tools.SQLInput{Query: q})
 		require.ErrorIs(t, err, tools.ErrInput, q)
 	}
+}
+
+func TestLiteralSubstringMatching(t *testing.T) {
+	r := newRunner(t, "")
+	for _, needle := range []string{"%", "_"} {
+		rows, err := r.SearchLogs(t.Context(), tools.SearchLogsInput{Text: needle})
+		require.NoError(t, err)
+		require.Empty(t, rows.Rows, "SearchLogs text=%q should not act as wildcard", needle)
+
+		spans, err := r.FindSpans(t.Context(), tools.FindSpansInput{Name: needle})
+		require.NoError(t, err)
+		require.Empty(t, spans.Rows, "FindSpans name=%q should not act as wildcard", needle)
+	}
+}
+
+func TestSQLNonFiniteFloats(t *testing.T) {
+	r := newRunner(t, "")
+	rows, err := r.SQL(t.Context(), tools.SQLInput{Query: "SELECT 'nan'::DOUBLE AS a, 'inf'::DOUBLE AS b, '-inf'::DOUBLE AS c"})
+	require.NoError(t, err)
+	require.False(t, rows.Truncated)
+	require.Len(t, rows.Rows, 1)
+	require.Equal(t, "NaN", rows.Rows[0]["a"])
+	require.Equal(t, "+Inf", rows.Rows[0]["b"])
+	require.Equal(t, "-Inf", rows.Rows[0]["c"])
+	_, err = json.Marshal(rows)
+	require.NoError(t, err)
+}
+
+func TestSQLInternalErrorNotErrInput(t *testing.T) {
+	dir := toolstest.Fixture(t)
+	r := newRunnerDir(t, dir, "")
+
+	corrupt := filepath.Join(dir, "services", manifest.ServiceDir("agent"), manifest.Name)
+	require.NoError(t, os.WriteFile(corrupt, []byte("{corrupt"), 0o600))
+
+	_, err := r.SQL(t.Context(), tools.SQLInput{Query: "SELECT 1"})
+	require.Error(t, err)
+	require.NotErrorIs(t, err, tools.ErrInput)
 }

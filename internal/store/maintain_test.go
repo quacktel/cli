@@ -777,3 +777,62 @@ func minTime(a, b time.Time) time.Time {
 
 	return a
 }
+
+func TestDeleteAfterUsesUTC(t *testing.T) {
+	dataDir := newDataDir(t)
+	aest := time.FixedZone("AEST", 10*3600)
+	now := time.Date(2026, 11, 20, 23, 0, 0, 0, aest)
+	s := openStore(t, Options{
+		DataDir:         dataDir,
+		Now:             func() time.Time { return now },
+		SealMinFiles:    2,
+		CompactInterval: time.Minute,
+		RetireGrace:     time.Minute,
+		Retention:       24 * time.Hour,
+	})
+	for range 2 {
+		_, _, err := s.AppendLogs(t.Context(), logsFor("svc"))
+		require.NoError(t, err)
+		require.NoError(t, s.Flush(t.Context()))
+	}
+	require.NoError(t, s.Maintain(t.Context()))
+
+	m := readManifest(t, dataDir, "svc")
+	require.NotEmpty(t, m.Retired)
+	for _, r := range m.Retired {
+		_, off := r.DeleteAfter.Zone()
+		require.Zero(t, off, "delete_after should be UTC, got %s", r.DeleteAfter)
+	}
+}
+
+func TestRetainPublishFailureKeepsCapExceeded(t *testing.T) {
+	dataDir := newDataDir(t)
+	now := fixedNow
+	s := openStore(t, Options{
+		DataDir:         dataDir,
+		Now:             func() time.Time { return now },
+		FlushInterval:   2 * time.Second,
+		CompactInterval: time.Minute,
+		RetireGrace:     time.Minute,
+		Retention:       24 * time.Hour,
+		MaxDiskBytes:    1,
+	})
+	_, _, err := s.AppendLogs(t.Context(), logsFor("svc"))
+	require.NoError(t, err)
+	require.NoError(t, s.Maintain(t.Context()))
+	require.True(t, s.Stats().DiskCapExceeded)
+
+	// Advance past the hour so retention tries to evict the closed hour, but block manifest publish.
+	now = now.Add(2 * time.Hour)
+	svcDir := filepath.Join(dataDir, "services", ServiceDir("svc"))
+	manifestPath := filepath.Join(svcDir, manifest.Name)
+	require.NoError(t, os.Remove(manifestPath))
+	require.NoError(t, os.Mkdir(manifestPath, 0o700))
+	t.Cleanup(func() { _ = os.RemoveAll(manifestPath) })
+
+	err = s.Maintain(t.Context())
+	require.Error(t, err)
+	require.True(t, s.Stats().DiskCapExceeded)
+	_, _, err = s.AppendLogs(t.Context(), logsFor("svc"))
+	require.ErrorIs(t, err, ErrFull)
+}

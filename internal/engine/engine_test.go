@@ -10,6 +10,8 @@ import (
 
 	_ "github.com/duckdb/duckdb-go/v2"
 	"github.com/stretchr/testify/require"
+
+	"github.com/quacktel/cli/internal/manifest"
 )
 
 func openEngine(t *testing.T, opts Options) (*Engine, string) {
@@ -267,12 +269,21 @@ func TestGuardRejectsWithArgs(t *testing.T) {
 	require.Empty(t, entries)
 }
 
-func TestScopedAllowedDirMustContainServiceDir(t *testing.T) {
+func TestScopedAllowedDirMustEqualServiceDir(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	dir := t.TempDir()
 
-	_, err := Open(t.Context(), Options{AllowedDir: t.TempDir(), DataDir: dir, Service: "a"})
-	require.ErrorContains(t, err, "outside allowed dir")
+	_, err := Open(t.Context(), Options{})
+	require.ErrorContains(t, err, "allowed dir is required")
+	_, err = Open(t.Context(), Options{AllowedDir: t.TempDir(), DataDir: dir, Service: "a"})
+	require.ErrorContains(t, err, "must equal service dir")
 	_, err = Open(t.Context(), Options{AllowedDir: dir, DataDir: dir, Service: "a"})
+	require.ErrorContains(t, err, "must equal service dir")
+	_, err = Open(t.Context(), Options{AllowedDir: filepath.Join(dir, "services"), DataDir: dir, Service: "a"})
+	require.ErrorContains(t, err, "must equal service dir")
+
+	scopedDir := filepath.Join(dir, "services", manifest.ServiceDir("a"))
+	e, err := Open(t.Context(), Options{AllowedDir: scopedDir, DataDir: dir, Service: "a"})
 	require.NoError(t, err)
+	require.NoError(t, e.Close())
 }

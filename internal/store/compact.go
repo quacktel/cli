@@ -117,11 +117,6 @@ func (s *Store) pickSources(dir string, files []manifest.File, now time.Time) ([
 	return nil, ""
 }
 
-type mergeSource struct {
-	pf *file.Reader
-	fr *pqarrow.FileReader
-}
-
 func sameSignalSchema(a, b *arrow.Schema) bool {
 	for _, k := range []string{table.SchemaVersionKey, table.SignalKey} {
 		av, aok := a.Metadata().GetValue(k)
@@ -134,50 +129,55 @@ func sameSignalSchema(a, b *arrow.Schema) bool {
 	return true
 }
 
-// openSources opens every source and checks that its schema metadata matches the first's.
-func (s *Store) openSources(p mergePlan) (srcs []mergeSource, schema *arrow.Schema, err error) {
+func (s *Store) readSchema(path string) (sch *arrow.Schema, err error) {
+	pf, err := file.OpenParquetFile(path, false)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open parquet %s: %w", path, err)
+	}
+	defer func() {
+		if cerr := pf.Close(); cerr != nil {
+			err = errors.Join(err, fmt.Errorf("failed to close source parquet %s: %w", path, cerr))
+		}
+	}()
+	fr, err := pqarrow.NewFileReader(pf, pqarrow.ArrowReadProperties{BatchSize: mergeBatchRows}, s.mem)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read parquet %s: %w", path, err)
+	}
+	sch, err = fr.Schema()
+	if err != nil {
+		return nil, fmt.Errorf("failed to read schema of %s: %w", path, err)
+	}
+
+	return sch, nil
+}
+
+// checkSchemas inspects each source one at a time so compaction stays under macOS launchd's low open-file limit.
+func (s *Store) checkSchemas(p mergePlan) (*arrow.Schema, error) {
+	var schema *arrow.Schema
 	for _, f := range p.sources {
-		path := filepath.Join(p.sv.dir, f.Path)
-		pf, oerr := file.OpenParquetFile(path, false)
-		if oerr != nil {
-			return srcs, nil, fmt.Errorf("failed to open parquet %s: %w", path, oerr)
-		}
-		srcs = append(srcs, mergeSource{pf: pf})
-		fr, rerr := pqarrow.NewFileReader(pf, pqarrow.ArrowReadProperties{BatchSize: mergeBatchRows}, s.mem)
-		if rerr != nil {
-			return srcs, nil, fmt.Errorf("failed to read parquet %s: %w", path, rerr)
-		}
-		srcs[len(srcs)-1].fr = fr
-		sch, serr := fr.Schema()
-		if serr != nil {
-			return srcs, nil, fmt.Errorf("failed to read schema of %s: %w", path, serr)
+		sch, err := s.readSchema(filepath.Join(p.sv.dir, f.Path))
+		if err != nil {
+			return nil, err
 		}
 		if schema == nil {
 			schema = sch
 		} else if !sameSignalSchema(schema, sch) {
-			return srcs, nil, fmt.Errorf("%s: %w", f.Path, errSchemaMismatch)
+			return nil, fmt.Errorf("%s: %w", f.Path, errSchemaMismatch)
 		}
 	}
 
-	return srcs, schema, nil
+	return schema, nil
 }
 
 // merge streams the sources through one writer, so memory stays at a batch plus one row group.
-func (s *Store) merge(ctx context.Context, p mergePlan) (_ manifest.File, err error) {
-	srcs, schema, err := s.openSources(p)
-	defer func() {
-		for _, src := range srcs {
-			if cerr := src.pf.Close(); cerr != nil {
-				err = errors.Join(err, fmt.Errorf("failed to close source parquet: %w", cerr))
-			}
-		}
-	}()
+func (s *Store) merge(ctx context.Context, p mergePlan) (manifest.File, error) {
+	schema, err := s.checkSchemas(p)
 	if err != nil {
 		return manifest.File{}, err
 	}
 
 	tmpPath := filepath.Join(s.tmpDir(), ulid.Make().String()+".parquet")
-	rows, size, err := s.writeMerged(ctx, tmpPath, schema, srcs)
+	rows, size, err := s.writeMerged(ctx, tmpPath, schema, p)
 	if err != nil {
 		return manifest.File{}, errors.Join(err, removeIfExists(tmpPath))
 	}
@@ -204,7 +204,41 @@ func (s *Store) merge(ctx context.Context, p mergePlan) (_ manifest.File, err er
 	return merged, nil
 }
 
-func (s *Store) writeMerged(ctx context.Context, path string, schema *arrow.Schema, srcs []mergeSource) (rows, size int64, err error) {
+func (s *Store) streamSource(ctx context.Context, path string, w *pqarrow.FileWriter) (rows int64, err error) {
+	pf, err := file.OpenParquetFile(path, false)
+	if err != nil {
+		return 0, fmt.Errorf("failed to open parquet %s: %w", path, err)
+	}
+	defer func() {
+		if cerr := pf.Close(); cerr != nil {
+			err = errors.Join(err, fmt.Errorf("failed to close source parquet %s: %w", path, cerr))
+		}
+	}()
+	fr, err := pqarrow.NewFileReader(pf, pqarrow.ArrowReadProperties{BatchSize: mergeBatchRows}, s.mem)
+	if err != nil {
+		return 0, fmt.Errorf("failed to read parquet %s: %w", path, err)
+	}
+	rr, err := fr.GetRecordReader(ctx, nil, nil)
+	if err != nil {
+		return 0, fmt.Errorf("failed to open record reader: %w", err)
+	}
+	defer rr.Release()
+
+	for rr.Next() {
+		rec := rr.RecordBatch()
+		if err := w.WriteBuffered(rec); err != nil {
+			return 0, fmt.Errorf("failed to write merged rows: %w", err)
+		}
+		rows += rec.NumRows()
+	}
+	if err := rr.Err(); err != nil {
+		return 0, fmt.Errorf("failed to read source rows: %w", err)
+	}
+
+	return rows, nil
+}
+
+func (s *Store) writeMerged(ctx context.Context, path string, schema *arrow.Schema, p mergePlan) (rows, size int64, err error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) //nolint:gosec // G304: path is derived from the data dir, never from request input
 	if err != nil {
 		return 0, 0, fmt.Errorf("failed to create %s: %w", path, err)
@@ -220,25 +254,12 @@ func (s *Store) writeMerged(ctx context.Context, path string, schema *arrow.Sche
 	if err != nil {
 		return 0, 0, fmt.Errorf("failed to create parquet writer: %w", err)
 	}
-	for _, src := range srcs {
-		rr, err := src.fr.GetRecordReader(ctx, nil, nil)
+	for _, src := range p.sources {
+		n, err := s.streamSource(ctx, filepath.Join(p.sv.dir, src.Path), w)
 		if err != nil {
-			return 0, 0, errors.Join(fmt.Errorf("failed to open record reader: %w", err), w.Close())
+			return 0, 0, errors.Join(err, w.Close())
 		}
-		for rr.Next() {
-			rec := rr.RecordBatch()
-			if err := w.WriteBuffered(rec); err != nil {
-				rr.Release()
-
-				return 0, 0, errors.Join(fmt.Errorf("failed to write merged rows: %w", err), w.Close())
-			}
-			rows += rec.NumRows()
-		}
-		rerr := rr.Err()
-		rr.Release()
-		if rerr != nil {
-			return 0, 0, errors.Join(fmt.Errorf("failed to read source rows: %w", rerr), w.Close())
-		}
+		rows += n
 	}
 	if err := w.Close(); err != nil {
 		return 0, 0, fmt.Errorf("failed to finish merged parquet: %w", err)
@@ -274,7 +295,7 @@ func (s *Store) commitMerge(p mergePlan, merged manifest.File) error {
 		}
 	}
 
-	deleteAfter := s.opts.Now().Add(s.opts.RetireGrace)
+	deleteAfter := s.opts.Now().UTC().Add(s.opts.RetireGrace)
 	prev := p.sv.manifest
 	files := slices.DeleteFunc(slices.Clone(prev.Files), func(f manifest.File) bool { return srcSet[f.Path] })
 	retired := slices.Clone(prev.Retired)
