@@ -71,23 +71,9 @@ func Open(ctx context.Context, opts Options) (*Engine, error) {
 		opts.Timeout = defaultTimeout
 	}
 
-	if opts.AllowedDir == "" {
-		return nil, errors.New("allowed dir is required")
-	}
-
-	var scopedDir string
-	switch {
-	case opts.Service != "":
-		if opts.DataDir == "" {
-			return nil, errors.New("a scoped engine needs a data dir")
-		}
-		scopedDir = filepath.Join(opts.DataDir, "services", manifest.ServiceDir(opts.Service))
-		// DataDir may sit outside AllowedDir because manifests are read with Go, not DuckDB.
-		if filepath.Clean(opts.AllowedDir) != filepath.Clean(scopedDir) {
-			return nil, fmt.Errorf("scoped allowed dir %s must equal service dir %s", opts.AllowedDir, scopedDir)
-		}
-	case opts.DataDir != "" && !within(filepath.Join(opts.DataDir, "services"), opts.AllowedDir):
-		return nil, fmt.Errorf("allowed dir %s must be the services dir under %s or lie within it", opts.AllowedDir, opts.DataDir)
+	scopedDir, err := validateScope(opts)
+	if err != nil {
+		return nil, err
 	}
 
 	connector, err := duckdb.NewConnector("", nil)
@@ -95,11 +81,46 @@ func Open(ctx context.Context, opts Options) (*Engine, error) {
 		return nil, fmt.Errorf("failed to create duckdb connector: %w", err)
 	}
 	db := sql.OpenDB(connector)
+	if err := applyHardening(ctx, db, opts); err != nil {
+		return nil, errors.Join(err, db.Close())
+	}
 
-	// These are database-wide, so applying once covers every pooled connection, and lock_configuration stops later SETs.
+	e := &Engine{db: db, timeout: opts.Timeout, dataDir: opts.DataDir, service: opts.Service, scopedDir: scopedDir}
+	if err := e.refresh(ctx); err != nil {
+		return nil, errors.Join(err, db.Close())
+	}
+
+	return e, nil
+}
+
+func validateScope(opts Options) (string, error) {
+	if opts.AllowedDir == "" {
+		return "", errors.New("allowed dir is required")
+	}
+	switch {
+	case opts.Service != "":
+		if opts.DataDir == "" {
+			return "", errors.New("a scoped engine needs a data dir")
+		}
+		scopedDir := filepath.Join(opts.DataDir, "services", manifest.ServiceDir(opts.Service))
+		// DataDir may sit outside AllowedDir because manifests are read with Go, not DuckDB.
+		if filepath.Clean(opts.AllowedDir) != filepath.Clean(scopedDir) {
+			return "", fmt.Errorf("scoped allowed dir %s must equal service dir %s", opts.AllowedDir, scopedDir)
+		}
+
+		return scopedDir, nil
+	case opts.DataDir != "" && !within(filepath.Join(opts.DataDir, "services"), opts.AllowedDir):
+		return "", fmt.Errorf("allowed dir %s must be the services dir under %s or lie within it", opts.AllowedDir, opts.DataDir)
+	}
+
+	return "", nil
+}
+
+// applyHardening sets database-wide restrictions once and finishes with lock_configuration=true so later SETs fail.
+func applyHardening(ctx context.Context, db *sql.DB, opts Options) error {
 	conn, err := db.Conn(ctx)
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("failed to get connection: %w", err), db.Close())
+		return fmt.Errorf("failed to get connection: %w", err)
 	}
 	stmts := []string{
 		"SET autoinstall_known_extensions=false",
@@ -113,19 +134,14 @@ func Open(ctx context.Context, opts Options) (*Engine, error) {
 	}
 	for _, s := range stmts {
 		if _, err := conn.ExecContext(ctx, s); err != nil {
-			return nil, errors.Join(fmt.Errorf("failed to apply %q: %w", s, err), conn.Close(), db.Close())
+			return errors.Join(fmt.Errorf("failed to apply %q: %w", s, err), conn.Close())
 		}
 	}
 	if err := conn.Close(); err != nil {
-		return nil, errors.Join(fmt.Errorf("failed to release connection: %w", err), db.Close())
+		return fmt.Errorf("failed to release connection: %w", err)
 	}
 
-	e := &Engine{db: db, timeout: opts.Timeout, dataDir: opts.DataDir, service: opts.Service, scopedDir: scopedDir}
-	if err := e.refresh(ctx); err != nil {
-		return nil, errors.Join(err, db.Close())
-	}
-
-	return e, nil
+	return nil
 }
 
 func (e *Engine) Close() error {

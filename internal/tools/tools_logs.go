@@ -72,37 +72,43 @@ func (r *Runner) SearchLogs(ctx context.Context, in SearchLogsInput) (Rows, erro
 	if err != nil {
 		return Rows{}, err
 	}
-
-	q := newQuery(`SELECT time, service_name, severity_number, severity_text, event_name, session_id, body, trace_id, span_id, attrs FROM logs WHERE time >= ? AND time <= ?`, since, until)
-	if svc != "" {
-		q.add("AND service_name = ?", svc)
-	}
+	var minSev int
 	if in.MinSeverity != "" {
-		n, err := parseSeverity(in.MinSeverity)
-		if err != nil {
+		if minSev, err = parseSeverity(in.MinSeverity); err != nil {
 			return Rows{}, err
 		}
-		q.add("AND severity_number >= ?", n)
-	}
-	if in.Text != "" {
-		q.add("AND contains(lower(body), lower(?))", in.Text)
 	}
 	if in.Regex != "" {
 		// DuckDB uses RE2, whose syntax Go's regexp shares.
 		if _, err := regexp.Compile(in.Regex); err != nil {
 			return Rows{}, inputErr("regex does not compile: %v", err)
 		}
+	}
+	var traceID string
+	if in.TraceID != "" {
+		if traceID, err = validTraceID(in.TraceID); err != nil {
+			return Rows{}, err
+		}
+	}
+
+	q := newQuery(`SELECT time, service_name, severity_number, severity_text, event_name, session_id, body, trace_id, span_id, attrs FROM logs WHERE time >= ? AND time <= ?`, since, until)
+	if svc != "" {
+		q.add("AND service_name = ?", svc)
+	}
+	if minSev > 0 {
+		q.add("AND severity_number >= ?", minSev)
+	}
+	if in.Text != "" {
+		q.addContains("body", in.Text)
+	}
+	if in.Regex != "" {
 		q.add("AND regexp_matches(body, ?)", in.Regex)
 	}
 	if in.EventName != "" {
 		q.add("AND event_name = ?", in.EventName)
 	}
-	if in.TraceID != "" {
-		id, err := validTraceID(in.TraceID)
-		if err != nil {
-			return Rows{}, err
-		}
-		q.add("AND trace_id = ?", id)
+	if traceID != "" {
+		q.add("AND trace_id = ?", traceID)
 	}
 	if in.SessionID != "" {
 		q.add("AND session_id = ?", in.SessionID)
@@ -158,7 +164,7 @@ func (r *Runner) FindSpans(ctx context.Context, in FindSpansInput) (Rows, error)
 		q.add("AND service_name = ?", svc)
 	}
 	if in.Name != "" {
-		q.add("AND contains(lower(name), lower(?))", in.Name)
+		q.addContains("name", in.Name)
 	}
 	if in.Kind != "" {
 		q.add("AND kind = ?", in.Kind)

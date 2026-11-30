@@ -101,29 +101,9 @@ func (e *Engine) refresh(ctx context.Context) error {
 // buildViews lists only manifest files, never Retired entries or anything else on disk.
 func buildViews(ctx context.Context, db *sql.DB, loaded []manifest.Loaded) error {
 	for _, v := range views {
-		var paths []string
-		for _, l := range loaded {
-			for _, f := range l.Manifest.Files {
-				if f.Signal == v.name {
-					paths = append(paths, filepath.Join(l.Dir, f.Path))
-				}
-			}
-		}
-		slices.Sort(paths)
-
-		var stmt string
-		if len(paths) == 0 {
-			cols, err := table.DuckDBColumns(v.schema())
-			if err != nil {
-				return fmt.Errorf("failed to build %s columns: %w", v.name, err)
-			}
-			stmt = fmt.Sprintf(`CREATE OR REPLACE VIEW %s AS SELECT %s, NULL::DATE AS "date", NULL::BIGINT AS "hour" LIMIT 0`, v.name, cols)
-		} else {
-			quoted := make([]string, len(paths))
-			for i, p := range paths {
-				quoted[i] = "'" + quote(p) + "'"
-			}
-			stmt = fmt.Sprintf("CREATE OR REPLACE VIEW %s AS SELECT * FROM read_parquet([%s], union_by_name = true)", v.name, strings.Join(quoted, ", "))
+		stmt, err := viewDDL(v, signalPaths(loaded, v.name))
+		if err != nil {
+			return err
 		}
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("failed to create view %s: %w", v.name, err)
@@ -131,4 +111,35 @@ func buildViews(ctx context.Context, db *sql.DB, loaded []manifest.Loaded) error
 	}
 
 	return nil
+}
+
+func signalPaths(loaded []manifest.Loaded, signal string) []string {
+	var paths []string
+	for _, l := range loaded {
+		for _, f := range l.Manifest.Files {
+			if f.Signal == signal {
+				paths = append(paths, filepath.Join(l.Dir, f.Path))
+			}
+		}
+	}
+	slices.Sort(paths)
+
+	return paths
+}
+
+func viewDDL(v signalView, paths []string) (string, error) {
+	if len(paths) == 0 {
+		cols, err := table.DuckDBColumns(v.schema())
+		if err != nil {
+			return "", fmt.Errorf("failed to build %s columns: %w", v.name, err)
+		}
+
+		return fmt.Sprintf(`CREATE OR REPLACE VIEW %s AS SELECT %s, NULL::DATE AS "date", NULL::BIGINT AS "hour" LIMIT 0`, v.name, cols), nil
+	}
+	quoted := make([]string, len(paths))
+	for i, p := range paths {
+		quoted[i] = "'" + quote(p) + "'"
+	}
+
+	return fmt.Sprintf("CREATE OR REPLACE VIEW %s AS SELECT * FROM read_parquet([%s], union_by_name = true)", v.name, strings.Join(quoted, ", ")), nil
 }

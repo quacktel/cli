@@ -74,11 +74,7 @@ func (b *LogsBuilder) Append(res pcommon.Resource, scope pcommon.Instrumentation
 
 	f := b.rb.Fields()
 	f[colTime].(*array.TimestampBuilder).Append(arrow.Timestamp(t.UnixNano()))
-	if rec.ObservedTimestamp() == 0 {
-		f[colObserved].AppendNull()
-	} else {
-		f[colObserved].(*array.TimestampBuilder).Append(arrow.Timestamp(rec.ObservedTimestamp().AsTime().UnixNano()))
-	}
+	b.ts(f[colObserved], rec.ObservedTimestamp())
 	b.bytes += fixedRowBytes
 
 	b.str(f[colService], ServiceName(res))
@@ -87,17 +83,10 @@ func (b *LogsBuilder) Append(res pcommon.Resource, scope pcommon.Instrumentation
 
 	event := rec.EventName()
 	if event == "" {
-		if v, ok := rec.Attributes().Get("event.name"); ok {
-			event = v.AsString()
-		}
+		event = strAttr(rec.Attributes(), "event.name")
 	}
 	b.str(f[colEvent], event)
-
-	session := ""
-	if v, ok := rec.Attributes().Get("session.id"); ok {
-		session = v.AsString()
-	}
-	b.str(f[colSession], session)
+	b.str(f[colSession], strAttr(rec.Attributes(), "session.id"))
 
 	body := ""
 	if rec.Body().Type() != pcommon.ValueTypeEmpty {

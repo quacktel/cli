@@ -162,6 +162,10 @@ func (q *query) add(fragment string, args ...any) {
 	q.args = append(q.args, args...)
 }
 
+func (q *query) addContains(col, val string) {
+	q.add("AND contains(lower("+col+"), lower(?))", val)
+}
+
 func (q *query) attrs(attrs map[string]string) {
 	keys := make([]string, 0, len(attrs))
 	for k := range attrs {
@@ -234,18 +238,32 @@ func stripAttrs(sets []*[]map[string]any) (dropped bool) {
 
 // fitBudget shrinks the sets to share budget: if they do not all fit, it drops attrs from every row (when dropAttrs), then trailing rows; once a set is cut, later sets are emptied.
 func fitBudget(budget int, dropAttrs bool, sets ...*[]map[string]any) (attrsDropped, rowsDropped bool) {
+	if !dropAttrs {
+		return false, trimToBudget(budget, sets)
+	}
+	if !exceedsBudget(budget, sets) {
+		return false, false
+	}
+	attrsDropped = stripAttrs(sets)
+
+	return attrsDropped, trimToBudget(budget, sets)
+}
+
+func exceedsBudget(budget int, sets []*[]map[string]any) bool {
 	total := 0
 	for _, set := range sets {
 		for _, m := range *set {
 			total += rowSize(m)
+			if total > budget {
+				return true
+			}
 		}
 	}
-	if total <= budget {
-		return false, false
-	}
-	if dropAttrs {
-		attrsDropped = stripAttrs(sets)
-	}
+
+	return false
+}
+
+func trimToBudget(budget int, sets []*[]map[string]any) (rowsDropped bool) {
 	used := 0
 	cut := false
 	for _, set := range sets {
@@ -266,7 +284,7 @@ func fitBudget(budget int, dropAttrs bool, sets ...*[]map[string]any) (attrsDrop
 		}
 	}
 
-	return attrsDropped, rowsDropped
+	return rowsDropped
 }
 
 func budgetNote(attrsDropped, rowsDropped bool) string {

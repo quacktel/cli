@@ -20,6 +20,7 @@ import (
 	"github.com/apache/arrow-go/v18/parquet/compress"
 	"github.com/apache/arrow-go/v18/parquet/file"
 	"github.com/apache/arrow-go/v18/parquet/pqarrow"
+	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/plog"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
@@ -256,7 +257,7 @@ func (s *Store) load(dir string) error {
 	return nil
 }
 
-// reconcile describes parquet files under dir/signal that the manifest does not list.
+// reconcile describes unlisted tail-* parquet files under dir/signal and removes uncommitted merge outputs.
 func reconcile(dir, signal string, listed map[string]bool) ([]manifest.File, error) {
 	var found []manifest.File
 	var orphans []string
@@ -268,34 +269,18 @@ func reconcile(dir, signal string, listed map[string]bool) ([]manifest.File, err
 
 			return err
 		}
-		if d.IsDir() || !strings.HasSuffix(d.Name(), ".parquet") {
-			return nil
-		}
-		rel, err := filepath.Rel(dir, path)
+		mf, orphan, err := classifyUnlisted(dir, signal, path, d, listed)
 		if err != nil {
 			return err
 		}
-		if listed[rel] {
-			return nil
+		if orphan != "" {
+			orphans = append(orphans, orphan)
+		} else if mf != nil {
+			found = append(found, *mf)
 		}
-		// An unlisted merge output is an uncommitted compaction whose sources are still listed, so keeping it would duplicate rows.
-		if strings.HasPrefix(d.Name(), sealedPrefix) || strings.HasPrefix(d.Name(), hourPrefix) {
-			orphans = append(orphans, path)
-
-			return nil
-		}
-		if !strings.HasPrefix(d.Name(), tailPrefix) {
-			return nil
-		}
-		mf, err := describe(path, rel, signal)
-		if err != nil {
-			return err
-		}
-		found = append(found, mf)
 
 		return nil
 	})
-
 	if err != nil {
 		return nil, err
 	}
@@ -306,6 +291,32 @@ func reconcile(dir, signal string, listed map[string]bool) ([]manifest.File, err
 	}
 
 	return found, nil
+}
+
+func classifyUnlisted(dir, signal, path string, d fs.DirEntry, listed map[string]bool) (*manifest.File, string, error) {
+	if d.IsDir() || !strings.HasSuffix(d.Name(), ".parquet") {
+		return nil, "", nil
+	}
+	rel, err := filepath.Rel(dir, path)
+	if err != nil {
+		return nil, "", err
+	}
+	if listed[rel] {
+		return nil, "", nil
+	}
+	// An unlisted merge output is an uncommitted compaction whose sources are still listed, so keeping it would duplicate rows.
+	if strings.HasPrefix(d.Name(), sealedPrefix) || strings.HasPrefix(d.Name(), hourPrefix) {
+		return nil, path, nil
+	}
+	if !strings.HasPrefix(d.Name(), tailPrefix) {
+		return nil, "", nil
+	}
+	mf, err := describe(path, rel, signal)
+	if err != nil {
+		return nil, "", err
+	}
+
+	return &mf, "", nil
 }
 
 func describe(path, rel, signal string) (manifest.File, error) {
@@ -379,64 +390,7 @@ func (s *Store) admit(name string) (*service, bool) {
 	return sv, true
 }
 
-func (s *Store) AppendTraces(_ context.Context, td ptrace.Traces) (int64, string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.closed {
-		return 0, "", errors.New("store is closed")
-	}
-	if s.capExceeded {
-		return 0, "", s.diskCapError()
-	}
-	if s.buffered()+int64((&ptrace.ProtoMarshaler{}).TracesSize(td)) > s.opts.BufferBytes {
-		return 0, "", fmt.Errorf("batch does not fit in %d buffered bytes: %w", s.opts.BufferBytes, ErrFull)
-	}
-
-	now := s.opts.Now()
-	var rejected, accepted int64
-	rss := td.ResourceSpans()
-	for i := range rss.Len() {
-		rs := rss.At(i)
-		sss := rs.ScopeSpans()
-		var n int64
-		for j := range sss.Len() {
-			n += int64(sss.At(j).Spans().Len())
-		}
-		if n == 0 {
-			continue
-		}
-		sv, ok := s.admit(table.ServiceName(rs.Resource()))
-		if !ok {
-			rejected += n
-
-			continue
-		}
-		if sv.builders[signalSpans] == nil {
-			sv.builders[signalSpans] = table.NewSpansBuilder(s.mem)
-		}
-		b := sv.builders[signalSpans].(*table.SpansBuilder)
-		for j := range sss.Len() {
-			ss := sss.At(j)
-			spans := ss.Spans()
-			for k := range spans.Len() {
-				b.Append(rs.Resource(), ss.Scope(), spans.At(k), now)
-				accepted++
-			}
-		}
-	}
-	s.stats.SpansAccepted += accepted
-	s.stats.SpansRejected += rejected
-
-	msg := ""
-	if rejected > 0 {
-		msg = limitMsg
-	}
-
-	return rejected, msg, nil
-}
-
-func (s *Store) AppendLogs(_ context.Context, ld plog.Logs) (int64, string, error) {
+func (s *Store) appendSignal(wireSize int64, acceptedStat, rejectedStat *int64, fill func(now time.Time) (accepted, rejected int64)) (int64, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -447,51 +401,92 @@ func (s *Store) AppendLogs(_ context.Context, ld plog.Logs) (int64, string, erro
 		return 0, "", s.diskCapError()
 	}
 	// The wire size over-estimates slightly, which keeps the check all-or-nothing without a rollback path in the builders.
-	if s.buffered()+int64((&plog.ProtoMarshaler{}).LogsSize(ld)) > s.opts.BufferBytes {
+	if s.buffered()+wireSize > s.opts.BufferBytes {
 		return 0, "", fmt.Errorf("batch does not fit in %d buffered bytes: %w", s.opts.BufferBytes, ErrFull)
 	}
 
-	now := s.opts.Now()
-	var rejected, accepted int64
-	rls := ld.ResourceLogs()
-	for i := range rls.Len() {
-		rl := rls.At(i)
-		sls := rl.ScopeLogs()
-		var n int64
-		for j := range sls.Len() {
-			n += int64(sls.At(j).LogRecords().Len())
-		}
-		if n == 0 {
-			continue
-		}
-		sv, ok := s.admit(table.ServiceName(rl.Resource()))
-		if !ok {
-			rejected += n
-
-			continue
-		}
-		if sv.builders[signalLogs] == nil {
-			sv.builders[signalLogs] = table.NewLogsBuilder(s.mem)
-		}
-		b := sv.builders[signalLogs].(*table.LogsBuilder)
-		for j := range sls.Len() {
-			sl := sls.At(j)
-			recs := sl.LogRecords()
-			for k := range recs.Len() {
-				b.Append(rl.Resource(), sl.Scope(), recs.At(k), now)
-				accepted++
-			}
-		}
-	}
-	s.stats.RecordsAccepted += accepted
-	s.stats.RecordsRejected += rejected
-
-	msg := ""
+	accepted, rejected := fill(s.opts.Now())
+	*acceptedStat += accepted
+	*rejectedStat += rejected
 	if rejected > 0 {
-		msg = limitMsg
+		return rejected, limitMsg, nil
 	}
 
-	return rejected, msg, nil
+	return 0, "", nil
+}
+
+func admitBuilder[B signalBuilder](s *Store, res pcommon.Resource, signal string, makeBuilder func() B) (B, bool) {
+	sv, ok := s.admit(table.ServiceName(res))
+	if !ok {
+		var zero B
+
+		return zero, false
+	}
+	if sv.builders[signal] == nil {
+		sv.builders[signal] = makeBuilder()
+	}
+
+	return sv.builders[signal].(B), true
+}
+
+func (s *Store) AppendTraces(_ context.Context, td ptrace.Traces) (int64, string, error) {
+	wireSize := int64((&ptrace.ProtoMarshaler{}).TracesSize(td))
+
+	return s.appendSignal(wireSize, &s.stats.SpansAccepted, &s.stats.SpansRejected, func(now time.Time) (accepted, rejected int64) {
+		for _, rs := range td.ResourceSpans().All() {
+			var n int64
+			for _, ss := range rs.ScopeSpans().All() {
+				n += int64(ss.Spans().Len())
+			}
+			if n == 0 {
+				continue
+			}
+			b, ok := admitBuilder(s, rs.Resource(), signalSpans, func() *table.SpansBuilder { return table.NewSpansBuilder(s.mem) })
+			if !ok {
+				rejected += n
+
+				continue
+			}
+			for _, ss := range rs.ScopeSpans().All() {
+				for _, sp := range ss.Spans().All() {
+					b.Append(rs.Resource(), ss.Scope(), sp, now)
+				}
+			}
+			accepted += n
+		}
+
+		return accepted, rejected
+	})
+}
+
+func (s *Store) AppendLogs(_ context.Context, ld plog.Logs) (int64, string, error) {
+	wireSize := int64((&plog.ProtoMarshaler{}).LogsSize(ld))
+
+	return s.appendSignal(wireSize, &s.stats.RecordsAccepted, &s.stats.RecordsRejected, func(now time.Time) (accepted, rejected int64) {
+		for _, rl := range ld.ResourceLogs().All() {
+			var n int64
+			for _, sl := range rl.ScopeLogs().All() {
+				n += int64(sl.LogRecords().Len())
+			}
+			if n == 0 {
+				continue
+			}
+			b, ok := admitBuilder(s, rl.Resource(), signalLogs, func() *table.LogsBuilder { return table.NewLogsBuilder(s.mem) })
+			if !ok {
+				rejected += n
+
+				continue
+			}
+			for _, sl := range rl.ScopeLogs().All() {
+				for _, rec := range sl.LogRecords().All() {
+					b.Append(rl.Resource(), sl.Scope(), rec, now)
+				}
+			}
+			accepted += n
+		}
+
+		return accepted, rejected
+	})
 }
 
 // nopCloser keeps pqarrow from closing the file, so the caller can sync it first.
@@ -499,7 +494,7 @@ type nopCloser struct{ io.Writer }
 
 func (nopCloser) Close() error { return nil }
 
-func writeParquet(path string, rec arrow.RecordBatch) (size int64, err error) {
+func writeParquetFile(path string, schema *arrow.Schema, props *parquet.WriterProperties, write func(*pqarrow.FileWriter) error) (size int64, err error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) //nolint:gosec // G304: path is derived from the data dir, never from request input
 	if err != nil {
 		return 0, fmt.Errorf("failed to create %s: %w", path, err)
@@ -510,13 +505,12 @@ func writeParquet(path string, rec arrow.RecordBatch) (size int64, err error) {
 		}
 	}()
 
-	props := parquet.NewWriterProperties(parquet.WithCompression(compress.Codecs.Zstd))
-	w, err := pqarrow.NewFileWriter(rec.Schema(), nopCloser{f}, props, pqarrow.NewArrowWriterProperties(pqarrow.WithStoreSchema()))
+	w, err := pqarrow.NewFileWriter(schema, nopCloser{f}, props, pqarrow.NewArrowWriterProperties(pqarrow.WithStoreSchema()))
 	if err != nil {
 		return 0, fmt.Errorf("failed to create parquet writer: %w", err)
 	}
-	if err := w.Write(rec); err != nil {
-		return 0, errors.Join(fmt.Errorf("failed to write parquet rows: %w", err), w.Close())
+	if err := write(w); err != nil {
+		return 0, errors.Join(err, w.Close())
 	}
 	if err := w.Close(); err != nil {
 		return 0, fmt.Errorf("failed to finish parquet file: %w", err)
@@ -530,6 +524,18 @@ func writeParquet(path string, rec arrow.RecordBatch) (size int64, err error) {
 	}
 
 	return info.Size(), nil
+}
+
+func writeParquet(path string, rec arrow.RecordBatch) (int64, error) {
+	props := parquet.NewWriterProperties(parquet.WithCompression(compress.Codecs.Zstd))
+
+	return writeParquetFile(path, rec.Schema(), props, func(w *pqarrow.FileWriter) error {
+		if err := w.Write(rec); err != nil {
+			return fmt.Errorf("failed to write parquet rows: %w", err)
+		}
+
+		return nil
+	})
 }
 
 // publish bumps the generation and atomically replaces manifest.json.

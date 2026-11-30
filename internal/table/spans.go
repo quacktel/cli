@@ -174,15 +174,6 @@ func (b *SpansBuilder) mustStr(fb array.Builder, s string) {
 	b.bytes += int64(len(s))
 }
 
-func (b *SpansBuilder) ts(fb array.Builder, ts pcommon.Timestamp) {
-	if ts == 0 {
-		fb.AppendNull()
-
-		return
-	}
-	fb.(*array.TimestampBuilder).Append(arrow.Timestamp(ts.AsTime().UnixNano()))
-}
-
 // int appends an int attribute, a whole-number double or a numeric string, and null for anything else.
 func (b *SpansBuilder) int(fb array.Builder, m pcommon.Map, key string) {
 	v, ok := m.Get(key)
@@ -218,14 +209,6 @@ func (b *SpansBuilder) int(fb array.Builder, m pcommon.Map, key string) {
 		return
 	}
 	fb.(*array.Int64Builder).Append(n)
-}
-
-func strAttr(m pcommon.Map, key string) string {
-	if v, ok := m.Get(key); ok {
-		return v.AsString()
-	}
-
-	return ""
 }
 
 func kindName(k ptrace.SpanKind) string {

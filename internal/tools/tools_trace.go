@@ -46,13 +46,10 @@ func (r *Runner) GetTrace(ctx context.Context, in GetTraceInput) (TraceOutput, e
 	}
 
 	sq := newQuery("SELECT "+spanColumns+", end_time, attrs, list_transform(events, lambda e: e.name) AS event_names FROM spans WHERE trace_id = ?", id)
-	lq := newQuery("SELECT time, service_name, severity_number, severity_text, event_name, body, span_id, attrs FROM logs WHERE trace_id = ?", id)
 	if svc != "" {
 		sq.add("AND service_name = ?", svc)
-		lq.add("AND service_name = ?", svc)
 	}
 	sq.add("ORDER BY start_time")
-	lq.add("ORDER BY time")
 
 	sres, err := r.run(ctx, sq, maxSpans)
 	if err != nil {
@@ -62,6 +59,11 @@ func (r *Runner) GetTrace(ctx context.Context, in GetTraceInput) (TraceOutput, e
 	spans := normalizeRows(sres, &truncated)
 	logs := []map[string]any{}
 	if in.IncludeLogs == nil || *in.IncludeLogs {
+		lq := newQuery("SELECT time, service_name, severity_number, severity_text, event_name, body, span_id, attrs FROM logs WHERE trace_id = ?", id)
+		if svc != "" {
+			lq.add("AND service_name = ?", svc)
+		}
+		lq.add("ORDER BY time")
 		lres, err := r.run(ctx, lq, maxTraceLogs)
 		if err != nil {
 			return TraceOutput{}, fmt.Errorf("failed to get trace logs: %w", err)
