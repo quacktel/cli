@@ -15,7 +15,7 @@ const (
 )
 
 func LogsSchema() *arrow.Schema {
-	meta := arrow.NewMetadata([]string{SchemaVersionKey, SignalKey}, []string{SchemaVersion, "logs"})
+	meta := arrow.NewMetadata([]string{SchemaVersionKey, SignalKey}, []string{schemaVersion, "logs"})
 	str := arrow.BinaryTypes.String
 	attrs := arrow.MapOf(str, str)
 

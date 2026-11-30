@@ -21,7 +21,7 @@ import (
 func TestDuckDBTypeAllColumns(t *testing.T) {
 	for _, s := range []*arrow.Schema{LogsSchema(), SpansSchema()} {
 		for _, f := range s.Fields() {
-			_, err := DuckDBType(f.Type)
+			_, err := duckDBType(f.Type)
 			require.NoError(t, err, f.Name)
 		}
 	}
@@ -30,29 +30,29 @@ func TestDuckDBTypeAllColumns(t *testing.T) {
 func TestDuckDBTypeNested(t *testing.T) {
 	f, ok := SpansSchema().FieldsByName("events")
 	require.True(t, ok)
-	got, err := DuckDBType(f[0].Type)
+	got, err := duckDBType(f[0].Type)
 	require.NoError(t, err)
 	require.Equal(t, `STRUCT("time" TIMESTAMP_NS, "name" VARCHAR, "attrs" MAP(VARCHAR, VARCHAR))[]`, got)
 
 	f, ok = SpansSchema().FieldsByName("links")
 	require.True(t, ok)
-	got, err = DuckDBType(f[0].Type)
+	got, err = duckDBType(f[0].Type)
 	require.NoError(t, err)
 	require.Equal(t, `STRUCT("trace_id" VARCHAR, "span_id" VARCHAR, "trace_state" VARCHAR, "attrs" MAP(VARCHAR, VARCHAR))[]`, got)
 }
 
 func TestDuckDBTypeQuotesFieldNames(t *testing.T) {
-	got, err := DuckDBType(arrow.StructOf(arrow.Field{Name: `a"b`, Type: arrow.BinaryTypes.String}))
+	got, err := duckDBType(arrow.StructOf(arrow.Field{Name: `a"b`, Type: arrow.BinaryTypes.String}))
 	require.NoError(t, err)
 	require.Equal(t, `STRUCT("a""b" VARCHAR)`, got)
 }
 
 func TestDuckDBTypeUnsupported(t *testing.T) {
-	_, err := DuckDBType(arrow.FixedWidthTypes.Boolean)
+	_, err := duckDBType(arrow.FixedWidthTypes.Boolean)
 	require.Error(t, err)
-	_, err = DuckDBType(&arrow.TimestampType{Unit: arrow.Microsecond})
+	_, err = duckDBType(&arrow.TimestampType{Unit: arrow.Microsecond})
 	require.Error(t, err)
-	_, err = DuckDBType(&arrow.TimestampType{Unit: arrow.Nanosecond, TimeZone: "UTC"})
+	_, err = duckDBType(&arrow.TimestampType{Unit: arrow.Nanosecond, TimeZone: "UTC"})
 	require.Error(t, err)
 	_, err = DuckDBColumns(arrow.NewSchema([]arrow.Field{{Name: "x", Type: arrow.FixedWidthTypes.Boolean}}, nil))
 	require.Error(t, err)

@@ -2,6 +2,7 @@ package tools_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -175,8 +176,9 @@ func TestSearchLogsTruncation(t *testing.T) {
 	require.Len(t, rows.Rows, 1)
 	body := rows.Rows[0]["body"].(string)
 	require.True(t, rows.Truncated)
-	require.True(t, strings.HasSuffix(body, "…[truncated 500 chars]"), body[len(body)-30:])
-	require.Equal(t, 2000+utf8.RuneCountInString("…[truncated 500 chars]"), utf8.RuneCountInString(body))
+	wantSuffix := fmt.Sprintf("…[truncated %d chars]", toolstest.LongBodyLen-2000)
+	require.True(t, strings.HasSuffix(body, wantSuffix), body[len(body)-30:])
+	require.Equal(t, 2000+utf8.RuneCountInString(wantSuffix), utf8.RuneCountInString(body))
 }
 
 func TestSearchLogsLimit(t *testing.T) {
@@ -305,7 +307,8 @@ func TestDescribeSchemaBudget(t *testing.T) {
 	}
 	require.NotNil(t, blob)
 	require.True(t, out.Truncated)
-	require.Equal(t, 200+utf8.RuneCountInString("…[truncated 4800 chars]"), utf8.RuneCountInString(blob.Example))
+	wantSuffix := fmt.Sprintf("…[truncated %d chars]", toolstest.LongAttrLen-200)
+	require.Equal(t, 200+utf8.RuneCountInString(wantSuffix), utf8.RuneCountInString(blob.Example))
 	b, err := json.Marshal(out)
 	require.NoError(t, err)
 	require.Less(t, len(b), 10000)

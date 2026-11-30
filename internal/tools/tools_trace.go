@@ -11,7 +11,6 @@ import (
 const (
 	maxTraceSpans = 1000
 	maxTraceLogs  = 500
-	topAttrKeys   = 50
 )
 
 type GetTraceInput struct {

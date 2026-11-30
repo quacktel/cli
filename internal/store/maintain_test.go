@@ -114,7 +114,7 @@ func listedSeqs(t *testing.T, e *engine.Engine, dataDir, service, signal string)
 
 	var quoted []string
 	for _, f := range listedFiles(t, dataDir, service, signal) {
-		quoted = append(quoted, "'"+filepath.Join(dataDir, "services", ServiceDir(service), f.Path)+"'")
+		quoted = append(quoted, "'"+filepath.Join(dataDir, "services", manifest.ServiceDir(service), f.Path)+"'")
 	}
 	if len(quoted) == 0 {
 		return nil
@@ -241,7 +241,7 @@ func TestPublishFailureRetry(t *testing.T) {
 	s := openStore(t, Options{DataDir: dataDir})
 
 	appendFlush(t, s, "svc", baseTime, 1)
-	svcDir := filepath.Join(dataDir, "services", ServiceDir("svc"))
+	svcDir := filepath.Join(dataDir, "services", manifest.ServiceDir("svc"))
 	manifestPath := filepath.Join(svcDir, "manifest.json")
 	saved := filepath.Join(t.TempDir(), "manifest.json")
 	require.NoError(t, os.Rename(manifestPath, saved))
@@ -355,7 +355,7 @@ func TestMergeRowGroupLen(t *testing.T) {
 	files := readManifest(t, dataDir, "svc").Files
 	require.Len(t, files, 1)
 	require.EqualValues(t, 3*perFile, files[0].Rows)
-	pf, err := file.OpenParquetFile(filepath.Join(dataDir, "services", ServiceDir("svc"), files[0].Path), false)
+	pf, err := file.OpenParquetFile(filepath.Join(dataDir, "services", manifest.ServiceDir("svc"), files[0].Path), false)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, pf.Close()) }()
 	require.Greater(t, pf.NumRowGroups(), 1)
@@ -425,7 +425,7 @@ func TestCompactSkipsSchemaMismatch(t *testing.T) {
 	meta := arrow.NewMetadata([]string{table.SchemaVersionKey, table.SignalKey}, []string{"999", "logs"})
 	odd := array.NewRecordBatch(arrow.NewSchema(rec.Schema().Fields(), &meta), rec.Columns(), rec.NumRows())
 	defer odd.Release()
-	target := filepath.Join(dataDir, "services", ServiceDir("svc"), before.Files[1].Path)
+	target := filepath.Join(dataDir, "services", manifest.ServiceDir("svc"), before.Files[1].Path)
 	_, err := writeParquet(target+".new", odd)
 	require.NoError(t, err)
 	require.NoError(t, os.Rename(target+".new", target))
@@ -472,7 +472,7 @@ func TestUncommittedMergeDiscardedOnRestart(t *testing.T) {
 	// Simulate a crash after the merged file was renamed into place but before the manifest publish.
 	files := listedFiles(t, dataDir, "svc", signalLogs)
 	require.Len(t, files, 3)
-	svcDir := filepath.Join(dataDir, "services", ServiceDir("svc"))
+	svcDir := filepath.Join(dataDir, "services", manifest.ServiceDir("svc"))
 	src, err := os.ReadFile(filepath.Join(svcDir, files[0].Path))
 	require.NoError(t, err)
 	orphan := filepath.Join(svcDir, filepath.Dir(files[0].Path), sealedPrefix+"orphan.parquet")
@@ -571,7 +571,7 @@ func TestServiceRemoval(t *testing.T) {
 
 	clk.Set(time.Date(2026, 11, 20, 20, 0, 0, 0, time.UTC))
 	s = openStore(t, Options{DataDir: dataDir, Now: clk.Now, MaxServices: 1, Retention: time.Hour})
-	svcDir := filepath.Join(dataDir, "services", ServiceDir("gone"))
+	svcDir := filepath.Join(dataDir, "services", manifest.ServiceDir("gone"))
 	require.NoError(t, s.Maintain(t.Context()))
 	require.DirExists(t, svcDir)
 	require.Empty(t, readManifest(t, dataDir, "gone").Files)
@@ -696,7 +696,7 @@ func checkSoak(t *testing.T, s *Store, e *engine.Engine, dataDir string, service
 	for _, name := range services {
 		m := readManifest(t, dataDir, name)
 		totalFiles += len(m.Files)
-		svcDir := filepath.Join(dataDir, "services", ServiceDir(name))
+		svcDir := filepath.Join(dataDir, "services", manifest.ServiceDir(name))
 		for _, f := range m.Files {
 			totalBytes += f.Bytes
 			h, ok := partitionHour(f.Path)
@@ -826,7 +826,7 @@ func TestRetainPublishFailureKeepsCapExceeded(t *testing.T) {
 
 	// Advance past the hour so retention tries to evict the closed hour, but block manifest publish.
 	now = now.Add(2 * time.Hour)
-	svcDir := filepath.Join(dataDir, "services", ServiceDir("svc"))
+	svcDir := filepath.Join(dataDir, "services", manifest.ServiceDir("svc"))
 	manifestPath := filepath.Join(svcDir, manifest.Name)
 	require.NoError(t, os.Remove(manifestPath))
 	require.NoError(t, os.Mkdir(manifestPath, 0o700))

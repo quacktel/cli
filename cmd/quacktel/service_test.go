@@ -16,6 +16,8 @@ import (
 
 	"github.com/alecthomas/kong"
 	"github.com/stretchr/testify/require"
+
+	"github.com/quacktel/cli/internal/paths"
 )
 
 func randomLabel(t *testing.T) string {
@@ -70,10 +72,13 @@ func TestServiceInstallRejectsBadArgs(t *testing.T) {
 	}
 }
 
-func TestValidateServeArgsAccepts(t *testing.T) {
-	require.NoError(t, validateServeArgs(nil))
-	require.NoError(t, validateServeArgs([]string{"--auth", "--listen", "127.0.0.1:4319", "--retention", "24h"}))
-	require.NoError(t, validateServeArgs([]string{"--listen", "0.0.0.0:4318", "--unsafe-bind"}))
+func TestParseServeArgsAccepts(t *testing.T) {
+	_, err := parseServeArgs(nil)
+	require.NoError(t, err)
+	_, err = parseServeArgs([]string{"--auth", "--listen", "127.0.0.1:4319", "--retention", "24h"})
+	require.NoError(t, err)
+	_, err = parseServeArgs([]string{"--listen", "0.0.0.0:4318", "--unsafe-bind"})
+	require.NoError(t, err)
 }
 
 func TestServiceInstallPassthroughArgs(t *testing.T) {
@@ -142,7 +147,7 @@ func TestServiceLaunchdReal(t *testing.T) {
 
 	fixture, err := os.ReadFile(filepath.Join("..", "..", "testdata", "claude_code_logs.json"))
 	require.NoError(t, err)
-	headers, err := os.ReadFile(filepath.Join(dir, otlpHeadersFile))
+	headers, err := os.ReadFile(filepath.Join(dir, paths.OTLPHeadersFile))
 	require.NoError(t, err)
 	auth := strings.TrimPrefix(strings.TrimSpace(string(headers)), "authorization=")
 	require.Equal(t, http.StatusOK, post(t, "http://"+addr+"/v1/logs", "application/json", fixture, "Authorization", auth))

@@ -186,7 +186,7 @@ func TestMixedBatchWritesPerSignalFiles(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, s.Flush(t.Context()))
 
-	svcDir := filepath.Join(dataDir, "services", ServiceDir("mixed"))
+	svcDir := filepath.Join(dataDir, "services", manifest.ServiceDir("mixed"))
 	require.Len(t, parquetFiles(t, filepath.Join(svcDir, "logs")), 1)
 	spanFiles := parquetFiles(t, filepath.Join(svcDir, "spans"))
 	require.Len(t, spanFiles, 1)

@@ -43,7 +43,6 @@ type Config struct {
 	Exe       string
 	// Launchctl nil skips the launchd checks.
 	Launchctl service.Runner
-	HTTP      *http.Client
 	// ServiceErr carries a recorded-args validation error on PlistPath so doctor reports service: fail instead of aborting.
 	ServiceErr error
 }
@@ -142,13 +141,9 @@ func checkReceiver(ctx context.Context, cfg Config) Check {
 	// The receiver only answers hosts it knows, so a wildcard or hostname listen still needs a loopback Host.
 	req.Host = net.JoinHostPort("127.0.0.1", port)
 
-	client := cfg.HTTP
-	if client == nil {
-		client = &http.Client{}
+	c := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	// Copy so the caller's client keeps its own redirect policy.
-	c := *client
-	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := c.Do(req)
 	if err != nil {
 		return check("receiver", Fail, "no receiver at %s: %v", cfg.Listen, err)

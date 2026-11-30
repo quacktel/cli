@@ -97,7 +97,7 @@ func parquetFiles(t *testing.T, dir string) []string {
 func readManifest(t *testing.T, dataDir, name string) manifest.Manifest {
 	t.Helper()
 
-	m, err := manifest.Read(filepath.Join(dataDir, "services", ServiceDir(name), manifest.Name))
+	m, err := manifest.Read(filepath.Join(dataDir, "services", manifest.ServiceDir(name), manifest.Name))
 	require.NoError(t, err)
 
 	return m
@@ -194,7 +194,7 @@ func TestManifest(t *testing.T) {
 		require.EqualValues(t, 1, f.Rows)
 		require.Positive(t, f.Bytes)
 		require.True(t, fixedNow.Equal(f.MinTime))
-		listed = append(listed, filepath.Join(dataDir, "services", ServiceDir("svc"), f.Path))
+		listed = append(listed, filepath.Join(dataDir, "services", manifest.ServiceDir("svc"), f.Path))
 	}
 	require.ElementsMatch(t, parquetFiles(t, dataDir), listed)
 
@@ -259,7 +259,7 @@ func TestOpenDeletesRetired(t *testing.T) {
 	require.NoError(t, s.Flush(t.Context()))
 	require.NoError(t, s.Close())
 
-	svcDir := filepath.Join(dataDir, "services", ServiceDir("svc"))
+	svcDir := filepath.Join(dataDir, "services", manifest.ServiceDir("svc"))
 	path := filepath.Join(svcDir, manifest.Name)
 	m, err := manifest.Read(path)
 	require.NoError(t, err)
