@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"syscall"
 	"testing"
 	"time"
 
@@ -74,8 +73,7 @@ func TestDoctorEndToEnd(t *testing.T) {
 	require.Equal(t, "ok", checks["serve_lock"].Status)
 	require.Equal(t, "ok", checks["auth_headers"].Status)
 
-	require.NoError(t, p.cmd.Process.Signal(syscall.SIGTERM))
-	require.NoError(t, p.wait(t), p.stderr.String())
+	p.stop(t)
 
 	out, code := runDoctor(t, "--data-dir", dir, "--listen", addr, "--json")
 	require.Equal(t, 1, code)
@@ -93,14 +91,7 @@ func TestDoctorReadsRecordedAgentArgs(t *testing.T) {
 	home := t.TempDir()
 	dir := dataDir(t)
 	label := randomLabel(t)
-	plist := filepath.Join(home, "Library", "LaunchAgents", label+".plist")
-	require.NoError(t, os.MkdirAll(filepath.Dir(plist), 0o755))
-	body := `<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict>
-<key>Label</key><string>` + label + `</string>
-<key>ProgramArguments</key><array><string>/nonexistent/quacktel</string><string>serve</string><string>--auth</string><string>--data-dir=` + dir + `</string><string>--listen</string><string>127.0.0.1:1</string></array>
-</dict></plist>`
-	require.NoError(t, os.WriteFile(plist, []byte(body), 0o644))
+	writeTestPlist(t, home, label, []string{"/nonexistent/quacktel", "serve", "--auth", "--data-dir=" + dir, "--listen", "127.0.0.1:1"})
 
 	out, _, err := runBinHome(t, home, "doctor", "--label", label, "--json")
 	var ee *exec.ExitError
@@ -168,14 +159,7 @@ func TestDoctorBrokenPlistReportsServiceFail(t *testing.T) {
 		home := t.TempDir()
 		dir := dataDir(t)
 		label := randomLabel(t)
-		plist := filepath.Join(home, "Library", "LaunchAgents", label+".plist")
-		require.NoError(t, os.MkdirAll(filepath.Dir(plist), 0o755))
-		body := `<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict>
-<key>Label</key><string>` + label + `</string>
-<key>ProgramArguments</key><array><string>` + binPath + `</string><string>serve</string><string>--auth</string><string>--data-dir=` + dir + `</string><string>--flush-interval=0s</string></array>
-</dict></plist>`
-		require.NoError(t, os.WriteFile(plist, []byte(body), 0o644))
+		writeTestPlist(t, home, label, []string{binPath, "serve", "--auth", "--data-dir=" + dir, "--flush-interval=0s"})
 
 		out, stderr, err := runBinHome(t, home, "doctor", "--label", label, "--json")
 		var ee *exec.ExitError

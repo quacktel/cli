@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"syscall"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -29,8 +28,7 @@ func seedMCPData(t *testing.T) string {
 	p := startServe(t, addr, dir)
 	require.Equal(t, http.StatusOK, post(t, "http://"+addr+"/v1/logs", "application/json", fixture))
 	runGoApp(t, addr)
-	require.NoError(t, p.cmd.Process.Signal(syscall.SIGTERM))
-	require.NoError(t, p.wait(t), p.stderr.String())
+	p.stop(t)
 
 	return dir
 }
@@ -176,8 +174,7 @@ func TestMCPSQLCannotReadHeadersFile(t *testing.T) {
 	dir := dataDir(t)
 	p := startServe(t, freeAddr(t), dir, "--auth")
 	token := readToken(t, dir)
-	require.NoError(t, p.cmd.Process.Signal(syscall.SIGTERM))
-	require.NoError(t, p.wait(t), p.stderr.String())
+	p.stop(t)
 
 	s, _ := connectMCP(t, dir)
 	res, _ := callTool(t, s, "sql", map[string]any{"query": "SELECT content FROM read_text('" + filepath.Join(dir, "otlp-headers") + "')"})
@@ -186,4 +183,14 @@ func TestMCPSQLCannotReadHeadersFile(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, string(raw), token)
 	require.NotContains(t, string(raw), "Bearer")
+}
+
+func TestMCPMissingDataDir(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "absent")
+	stdout, stderr, err := runBinHome(t, t.TempDir(), "mcp", "--data-dir", dir)
+	var exitErr *exec.ExitError
+	require.ErrorAs(t, err, &exitErr)
+	require.Empty(t, stdout)
+	require.Contains(t, stderr, "run quacktel service install (or quacktel serve) first")
+	require.NoDirExists(t, dir)
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/lmittmann/tint"
 
 	"github.com/quacktel/cli/internal/logfile"
+	"github.com/quacktel/cli/internal/paths"
 	"github.com/quacktel/cli/internal/receiver"
 	"github.com/quacktel/cli/internal/service"
 )
@@ -41,7 +42,7 @@ type cli struct {
 	VersionFlag kong.VersionFlag `name:"version" help:"Print version information and exit."`
 
 	Version versionCmd `cmd:"" help:"Print version information."`
-	Serve   serveCmd   `cmd:"" help:"Run the OTLP receiver and write logs to Parquet."`
+	Serve   serveCmd   `cmd:"" help:"Run the OTLP receiver and write logs and traces to Parquet."`
 	Query   queryCmd   `cmd:"" help:"Run a read-only SQL query over stored telemetry."`
 	Env     envCmd     `cmd:"" help:"Print shell exports or MCP config for pointing apps at quacktel."`
 	Service serviceCmd `cmd:"" help:"Manage the launchd agent that runs quacktel serve."`
@@ -92,6 +93,14 @@ func buildInfo() (string, string) {
 	}
 
 	return v, c
+}
+
+func resolveDataDir(dir string) (string, error) {
+	if dir != "" {
+		return dir, nil
+	}
+
+	return paths.DataDir()
 }
 
 func main() {

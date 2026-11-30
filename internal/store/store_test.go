@@ -103,6 +103,29 @@ func readManifest(t *testing.T, dataDir, name string) manifest.Manifest {
 	return m
 }
 
+func openEngine(t *testing.T, dataDir string) *engine.Engine {
+	t.Helper()
+
+	e, err := engine.Open(t.Context(), engine.Options{AllowedDir: dataDir})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, e.Close()) })
+
+	return e
+}
+
+func copyFile(t *testing.T, srcPath, dstPath string) {
+	t.Helper()
+
+	src, err := os.Open(srcPath)
+	require.NoError(t, err)
+	defer src.Close()
+	dst, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY, 0o600)
+	require.NoError(t, err)
+	_, err = io.Copy(dst, src)
+	require.NoError(t, err)
+	require.NoError(t, dst.Close())
+}
+
 func TestRoundTrip(t *testing.T) {
 	dataDir := newDataDir(t)
 	s := openStore(t, Options{DataDir: dataDir})
@@ -113,9 +136,7 @@ func TestRoundTrip(t *testing.T) {
 	require.Empty(t, msg)
 	require.NoError(t, s.Flush(t.Context()))
 
-	e, err := engine.Open(t.Context(), engine.Options{AllowedDir: dataDir})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, e.Close()) })
+	e := openEngine(t, dataDir)
 
 	q := "SELECT time, epoch_ns(time) AS time_ns, typeof(time) AS time_type, observed_time, service_name, event_name, session_id, attrs['session.id'] AS sid, " +
 		"attrs['cost_usd'] AS cost, trace_id, span_id, body, severity_text, scope_name, scope_version " +
@@ -216,25 +237,12 @@ func TestReconcile(t *testing.T) {
 	require.NoError(t, s.Close())
 
 	orig := parquetFiles(t, dataDir)[0]
-	src, err := os.Open(orig)
-	require.NoError(t, err)
-	defer src.Close()
 	extra := filepath.Join(filepath.Dir(orig), "tail-01EXTRAEXTRAEXTRAEXTRAEXTR.parquet")
-	dst, err := os.OpenFile(extra, os.O_CREATE|os.O_WRONLY, 0o600)
-	require.NoError(t, err)
-	_, err = io.Copy(dst, src)
-	require.NoError(t, err)
-	require.NoError(t, dst.Close())
+	copyFile(t, orig, extra)
 
 	// Unexpected non-tail parquet files must not be adopted into the manifest.
 	unexpected := filepath.Join(filepath.Dir(orig), "unexpected.parquet")
-	_, err = src.Seek(0, io.SeekStart)
-	require.NoError(t, err)
-	udst, err := os.OpenFile(unexpected, os.O_CREATE|os.O_WRONLY, 0o600)
-	require.NoError(t, err)
-	_, err = io.Copy(udst, src)
-	require.NoError(t, err)
-	require.NoError(t, udst.Close())
+	copyFile(t, orig, unexpected)
 
 	s2, err := Open(t.Context(), Options{DataDir: dataDir})
 	require.NoError(t, err)

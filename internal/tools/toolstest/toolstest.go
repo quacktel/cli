@@ -12,7 +12,10 @@ import (
 	"go.opentelemetry.io/collector/pdata/plog"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
+	"github.com/quacktel/cli/internal/engine"
+	"github.com/quacktel/cli/internal/manifest"
 	"github.com/quacktel/cli/internal/store"
+	"github.com/quacktel/cli/internal/tools"
 )
 
 const (
@@ -114,6 +117,22 @@ func addSpans(td ptrace.Traces, service string, specs []spanSpec) {
 			ev.SetTimestamp(ts(s.start))
 		}
 	}
+}
+
+// NewRunner opens an engine over dir (scoped when service is non-empty) and returns a Runner pinned to Now.
+func NewRunner(t *testing.T, dir, service string) *tools.Runner {
+	t.Helper()
+
+	opts := engine.Options{AllowedDir: filepath.Join(dir, "services"), DataDir: dir}
+	if service != "" {
+		opts.Service = service
+		opts.AllowedDir = filepath.Join(dir, "services", manifest.ServiceDir(service))
+	}
+	e, err := engine.Open(t.Context(), opts)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, e.Close()) })
+
+	return &tools.Runner{Eng: e, Now: func() time.Time { return Now }, Service: service}
 }
 
 // Fixture writes two services ("agent" and "web") with logs and spans, including records older than 24h, and returns the data dir.

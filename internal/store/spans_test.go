@@ -1,8 +1,6 @@
 package store
 
 import (
-	"io"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,7 +10,6 @@ import (
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
-	"github.com/quacktel/cli/internal/engine"
 	"github.com/quacktel/cli/internal/manifest"
 )
 
@@ -100,16 +97,6 @@ func traceFixture() ptrace.Traces {
 	return td
 }
 
-func spansEngine(t *testing.T, dataDir string) *engine.Engine {
-	t.Helper()
-
-	e, err := engine.Open(t.Context(), engine.Options{AllowedDir: dataDir})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, e.Close()) })
-
-	return e
-}
-
 func TestSpansRoundTrip(t *testing.T) {
 	dataDir := newDataDir(t)
 	s := openStore(t, Options{DataDir: dataDir})
@@ -121,7 +108,7 @@ func TestSpansRoundTrip(t *testing.T) {
 	require.EqualValues(t, 3, s.Stats().SpansAccepted)
 	require.NoError(t, s.Flush(t.Context()))
 
-	e := spansEngine(t, dataDir)
+	e := openEngine(t, dataDir)
 	q := "SELECT name, kind, status_code, status_message, duration_ns, span_id, parent_span_id, start_time, " +
 		"http_response_status_code, http_request_method, http_route, session_id, " +
 		"gen_ai_request_model, gen_ai_usage_input_tokens, gen_ai_usage_output_tokens, " +
@@ -217,15 +204,8 @@ func TestReconcileSpans(t *testing.T) {
 	require.NoError(t, s.Close())
 
 	orig := parquetFiles(t, dataDir)[0]
-	src, err := os.Open(orig)
-	require.NoError(t, err)
-	defer src.Close()
 	extra := filepath.Join(filepath.Dir(orig), "tail-01EXTRAEXTRAEXTRAEXTRAEXTR.parquet")
-	dst, err := os.OpenFile(extra, os.O_CREATE|os.O_WRONLY, 0o600)
-	require.NoError(t, err)
-	_, err = io.Copy(dst, src)
-	require.NoError(t, err)
-	require.NoError(t, dst.Close())
+	copyFile(t, orig, extra)
 
 	s2, err := Open(t.Context(), Options{DataDir: dataDir})
 	require.NoError(t, err)

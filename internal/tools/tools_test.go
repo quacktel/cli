@@ -14,7 +14,6 @@ import (
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
-	"github.com/quacktel/cli/internal/engine"
 	"github.com/quacktel/cli/internal/manifest"
 	"github.com/quacktel/cli/internal/store"
 	"github.com/quacktel/cli/internal/tools"
@@ -24,22 +23,7 @@ import (
 func newRunner(t *testing.T, service string) *tools.Runner {
 	t.Helper()
 
-	return newRunnerDir(t, toolstest.Fixture(t), service)
-}
-
-func newRunnerDir(t *testing.T, dir, service string) *tools.Runner {
-	t.Helper()
-
-	opts := engine.Options{AllowedDir: filepath.Join(dir, "services"), DataDir: dir}
-	if service != "" {
-		opts.Service = service
-		opts.AllowedDir = filepath.Join(dir, "services", manifest.ServiceDir(service))
-	}
-	e, err := engine.Open(t.Context(), opts)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, e.Close()) })
-
-	return &tools.Runner{Eng: e, Now: func() time.Time { return toolstest.Now }, Service: service}
+	return toolstest.NewRunner(t, toolstest.Fixture(t), service)
 }
 
 func col(t *testing.T, rows tools.Rows, name string) []any {
@@ -74,6 +58,24 @@ func TestListServices(t *testing.T) {
 	require.Equal(t, []any{int64(6), int64(1)}, col(t, rows, "spans"))
 }
 
+func attrKeyMap(keys []tools.AttributeKey) map[string]tools.AttributeKey {
+	m := make(map[string]tools.AttributeKey, len(keys))
+	for _, k := range keys {
+		m[k.Key] = k
+	}
+
+	return m
+}
+
+func attrKeyNames(keys []tools.AttributeKey) []string {
+	out := make([]string, len(keys))
+	for i, k := range keys {
+		out[i] = k.Key
+	}
+
+	return out
+}
+
 func TestDescribeSchema(t *testing.T) {
 	r := newRunner(t, "")
 	out, err := r.DescribeSchema(t.Context(), tools.DescribeSchemaInput{})
@@ -92,18 +94,11 @@ func TestDescribeSchema(t *testing.T) {
 	}
 	require.Contains(t, names, "duration_ns")
 
-	keys := map[string]tools.AttributeKey{}
-	for _, k := range out.Logs.TopAttributeKeys {
-		keys[k.Key] = k
-	}
+	keys := attrKeyMap(out.Logs.TopAttributeKeys)
 	require.Equal(t, int64(2), keys["tool"].Count)
 	require.Contains(t, []string{"bash", "read"}, keys["tool"].Example)
 	require.Contains(t, keys, "odd'key")
-	spanKeys := []string{}
-	for _, k := range out.Spans.TopAttributeKeys {
-		spanKeys = append(spanKeys, k.Key)
-	}
-	require.Contains(t, spanKeys, "tool")
+	require.Contains(t, attrKeyNames(out.Spans.TopAttributeKeys), "tool")
 
 	out, err = r.DescribeSchema(t.Context(), tools.DescribeSchemaInput{Service: "web"})
 	require.NoError(t, err)
@@ -197,7 +192,7 @@ func TestSearchLogsLimit(t *testing.T) {
 }
 
 func TestSearchLogsDefaultLimit(t *testing.T) {
-	r := newRunnerDir(t, toolstest.FixtureBulkLogs(t, 40), "")
+	r := toolstest.NewRunner(t, toolstest.FixtureBulkLogs(t, 40), "")
 	rows, err := r.SearchLogs(t.Context(), tools.SearchLogsInput{})
 	require.NoError(t, err)
 	require.Len(t, rows.Rows, 20)
@@ -224,7 +219,7 @@ func TestResultBudget(t *testing.T) {
 }
 
 func TestResultBudgetDropsAttrsBeforeRows(t *testing.T) {
-	r := newRunnerDir(t, toolstest.FixtureBulkLogs(t, 40), "")
+	r := toolstest.NewRunner(t, toolstest.FixtureBulkLogs(t, 40), "")
 	rows, err := r.SearchLogs(t.Context(), tools.SearchLogsInput{Limit: 40})
 	require.NoError(t, err)
 	require.Len(t, rows.Rows, 40)
@@ -237,7 +232,7 @@ func TestResultBudgetDropsAttrsBeforeRows(t *testing.T) {
 }
 
 func TestResultBudgetDropsAttrsAndRows(t *testing.T) {
-	r := newRunnerDir(t, toolstest.FixtureBulkLogs(t, 400), "")
+	r := toolstest.NewRunner(t, toolstest.FixtureBulkLogs(t, 400), "")
 	rows, err := r.SearchLogs(t.Context(), tools.SearchLogsInput{Limit: 500})
 	require.NoError(t, err)
 	require.NotEmpty(t, rows.Rows)
@@ -277,17 +272,10 @@ func TestDescribeSchemaEventName(t *testing.T) {
 	r := newRunner(t, "")
 	out, err := r.DescribeSchema(t.Context(), tools.DescribeSchemaInput{EventName: "tool.call"})
 	require.NoError(t, err)
-	keys := map[string]tools.AttributeKey{}
-	for _, k := range out.Logs.TopAttributeKeys {
-		keys[k.Key] = k
-	}
+	keys := attrKeyMap(out.Logs.TopAttributeKeys)
 	require.Equal(t, int64(1), keys["tool"].Count)
 	require.Contains(t, keys, "odd'key")
-	spanKeys := []string{}
-	for _, k := range out.Spans.TopAttributeKeys {
-		spanKeys = append(spanKeys, k.Key)
-	}
-	require.Contains(t, spanKeys, "tool")
+	require.Contains(t, attrKeyNames(out.Spans.TopAttributeKeys), "tool")
 
 	out, err = r.DescribeSchema(t.Context(), tools.DescribeSchemaInput{EventName: "no.such.event"})
 	require.NoError(t, err)
@@ -433,71 +421,43 @@ func TestInputErrors(t *testing.T) {
 	r := newRunner(t, "")
 	scoped := newRunner(t, "agent")
 	ctx := t.Context()
-	tests := map[string]func() error{
-		"bad regex": func() error {
-			_, err := r.SearchLogs(ctx, tools.SearchLogsInput{Regex: "("})
-			return err
-		},
-		"bad duration": func() error {
-			_, err := r.SearchLogs(ctx, tools.SearchLogsInput{Since: "soon"})
-			return err
-		},
-		"negative duration": func() error {
-			_, err := r.FindSpans(ctx, tools.FindSpansInput{Until: "-1h"})
-			return err
-		},
-		"since after until": func() error {
+	tests := []struct {
+		name string
+		run  func() error
+	}{
+		{"bad regex", func() error { _, err := r.SearchLogs(ctx, tools.SearchLogsInput{Regex: "("}); return err }},
+		{"bad duration", func() error { _, err := r.SearchLogs(ctx, tools.SearchLogsInput{Since: "soon"}); return err }},
+		{"negative duration", func() error { _, err := r.FindSpans(ctx, tools.FindSpansInput{Until: "-1h"}); return err }},
+		{"since after until", func() error {
 			_, err := r.ListServices(ctx, tools.ListServicesInput{Since: "1h", Until: "2h"})
 			return err
-		},
-		"bad severity": func() error {
-			_, err := r.SearchLogs(ctx, tools.SearchLogsInput{MinSeverity: "loud"})
-			return err
-		},
-		"severity range": func() error {
-			_, err := r.SearchLogs(ctx, tools.SearchLogsInput{MinSeverity: "25"})
-			return err
-		},
-		"bad log trace id": func() error {
-			_, err := r.SearchLogs(ctx, tools.SearchLogsInput{TraceID: "abc"})
-			return err
-		},
-		"bad trace id": func() error {
+		}},
+		{"bad severity", func() error { _, err := r.SearchLogs(ctx, tools.SearchLogsInput{MinSeverity: "loud"}); return err }},
+		{"severity range", func() error { _, err := r.SearchLogs(ctx, tools.SearchLogsInput{MinSeverity: "25"}); return err }},
+		{"bad log trace id", func() error { _, err := r.SearchLogs(ctx, tools.SearchLogsInput{TraceID: "abc"}); return err }},
+		{"bad trace id", func() error {
 			_, err := r.GetTrace(ctx, tools.GetTraceInput{TraceID: strings.Repeat("z", 32)})
 			return err
-		},
-		"missing trace id": func() error {
-			_, err := r.GetTrace(ctx, tools.GetTraceInput{})
-			return err
-		},
-		"bad kind": func() error {
-			_, err := r.FindSpans(ctx, tools.FindSpansInput{Kind: "SERVER"})
-			return err
-		},
-		"bad status": func() error {
-			_, err := r.FindSpans(ctx, tools.FindSpansInput{Status: "bad"})
-			return err
-		},
-		"scope mismatch logs": func() error {
-			_, err := scoped.SearchLogs(ctx, tools.SearchLogsInput{Service: "web"})
-			return err
-		},
-		"scope mismatch schema": func() error {
+		}},
+		{"missing trace id", func() error { _, err := r.GetTrace(ctx, tools.GetTraceInput{}); return err }},
+		{"bad kind", func() error { _, err := r.FindSpans(ctx, tools.FindSpansInput{Kind: "SERVER"}); return err }},
+		{"bad status", func() error { _, err := r.FindSpans(ctx, tools.FindSpansInput{Status: "bad"}); return err }},
+		{"negative min duration", func() error { _, err := r.FindSpans(ctx, tools.FindSpansInput{MinDurationMS: -1}); return err }},
+		{"scope mismatch logs", func() error { _, err := scoped.SearchLogs(ctx, tools.SearchLogsInput{Service: "web"}); return err }},
+		{"scope mismatch spans", func() error { _, err := scoped.FindSpans(ctx, tools.FindSpansInput{Service: "web"}); return err }},
+		{"scope mismatch schema", func() error {
 			_, err := scoped.DescribeSchema(ctx, tools.DescribeSchemaInput{Service: "web"})
 			return err
-		},
-		"scope mismatch trace": func() error {
+		}},
+		{"scope mismatch trace", func() error {
 			_, err := scoped.GetTrace(ctx, tools.GetTraceInput{TraceID: toolstest.TraceID, Service: "web"})
 			return err
-		},
-		"empty sql": func() error {
-			_, err := r.SQL(ctx, tools.SQLInput{})
-			return err
-		},
+		}},
+		{"empty sql", func() error { _, err := r.SQL(ctx, tools.SQLInput{}); return err }},
 	}
-	for name, f := range tests {
-		t.Run(name, func(t *testing.T) {
-			require.ErrorIs(t, f(), tools.ErrInput)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.ErrorIs(t, tt.run(), tools.ErrInput)
 		})
 	}
 }
@@ -615,7 +575,7 @@ func TestGetTraceBudgetIncludesDepth(t *testing.T) {
 	require.NoError(t, s.Flush(t.Context()))
 	require.NoError(t, s.Close())
 
-	r := newRunnerDir(t, dir, "")
+	r := toolstest.NewRunner(t, dir, "")
 	out, err := r.GetTrace(t.Context(), tools.GetTraceInput{TraceID: "0102030405060708090a0b0c0d0e0f10"})
 	require.NoError(t, err)
 	require.True(t, out.Truncated)
@@ -634,7 +594,7 @@ func TestGetTraceBudgetIncludesDepth(t *testing.T) {
 
 func TestSQLInternalErrorNotErrInput(t *testing.T) {
 	dir := toolstest.Fixture(t)
-	r := newRunnerDir(t, dir, "")
+	r := toolstest.NewRunner(t, dir, "")
 
 	corrupt := filepath.Join(dir, "services", manifest.ServiceDir("agent"), manifest.Name)
 	require.NoError(t, os.WriteFile(corrupt, []byte("{corrupt"), 0o600))

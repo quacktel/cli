@@ -27,12 +27,9 @@ type queryCmd struct {
 }
 
 func (c *queryCmd) Run(ctx context.Context, globals *Globals, w io.Writer) error {
-	dir := c.DataDir
-	if dir == "" {
-		var err error
-		if dir, err = paths.DataDir(); err != nil {
-			return err
-		}
+	dir, err := resolveDataDir(c.DataDir)
+	if err != nil {
+		return err
 	}
 	if err := paths.EnsureDir(dir); err != nil {
 		return err
@@ -66,7 +63,7 @@ func (c *queryCmd) Run(ctx context.Context, globals *Globals, w io.Writer) error
 	return writeJSON(w, res)
 }
 
-// engineOptions keeps DuckDB's reach to the services dir, so the headers file, stats and manifests stay out of it.
+// engineOptions keeps DuckDB's reach to the services dir, so the headers file, lock, and stats stay out of it.
 func engineOptions(dir, service string) engine.Options {
 	opts := engine.Options{AllowedDir: filepath.Join(dir, "services"), DataDir: dir}
 	if service != "" {

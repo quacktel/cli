@@ -12,7 +12,6 @@ import (
 	"github.com/alecthomas/kong"
 
 	"github.com/quacktel/cli/internal/paths"
-	"github.com/quacktel/cli/internal/service"
 )
 
 type envCmd struct {
@@ -21,7 +20,7 @@ type envCmd struct {
 	Listen     string `help:"OTLP/HTTP address the receiver listens on." default:"${listen}"`
 	ClaudeCode bool   `name:"claude-code" help:"Also enable Claude Code telemetry."`
 	Auth       bool   `help:"Also export the bearer token from <data-dir>/otlp-headers."`
-	DataDir    string `help:"Data directory. Defaults to the per-user config dir." type:"path"`
+	DataDir    string `help:"Data directory. Defaults to the installed agent's, then the per-user config dir." type:"path"`
 	JSON       bool   `name:"json" help:"Print the variables as a JSON env object, the shape of ~/.claude/settings.json." xor:"format"`
 	MCP        bool   `name:"mcp" help:"Print only an MCP server config for quacktel mcp, as JSON." xor:"format"`
 	Service    string `help:"With --mcp, restrict the MCP server to one service's data."`
@@ -72,11 +71,11 @@ func (c *envCmd) Run(w io.Writer, kctx *kong.Context) error {
 func (c *envCmd) authHeader(kctx *kong.Context) (string, error) {
 	dir := c.DataDir
 	if !explicitFlags(kctx)["data-dir"] {
-		home, err := os.UserHomeDir()
+		m, err := c.manager(nil)
 		if err != nil {
-			return "", fmt.Errorf("failed to find the home directory: %w", err)
+			return "", err
 		}
-		rec, ok, err := recordedServe(&service.Manager{Label: c.Label, Home: home})
+		rec, ok, err := recordedServe(m)
 		if err != nil {
 			return "", err
 		}
@@ -84,11 +83,9 @@ func (c *envCmd) authHeader(kctx *kong.Context) (string, error) {
 			dir = rec.DataDir
 		}
 	}
-	if dir == "" {
-		var err error
-		if dir, err = paths.DataDir(); err != nil {
-			return "", err
-		}
+	dir, err := resolveDataDir(dir)
+	if err != nil {
+		return "", err
 	}
 	token, err := paths.ReadOTLPHeaders(dir)
 	if errors.Is(err, os.ErrNotExist) {
