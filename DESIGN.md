@@ -1,6 +1,6 @@
 # quacktel design
 
-Status: v0.1.0 released · v0.2.0-rc.3 cut from the release pipeline · 2026-11-22
+Status: v0.2.0 released · 2026-11-30
 
 ## Summary
 
@@ -15,7 +15,7 @@ quacktel serve              # background service: OTLP/HTTP 127.0.0.1:4318 → A
 quacktel mcp                # stdio MCP server, spawned by the agent; read-only DuckDB
 quacktel query "SELECT …"   # human CLI, same engine and guardrails as mcp
 quacktel env                # print OTEL_* exports and the MCP config snippet
-quacktel service install|uninstall|status
+quacktel service install|uninstall|restart|status
 quacktel doctor             # port, permissions, service state, disk use, dropped data
 quacktel version
 ```
@@ -29,7 +29,7 @@ quacktel version
 - **Useful to agents:** typed MCP tools for common questions, plus a
   read-only SQL escape hatch.
 
-## Non-goals (v0.1)
+## Non-goals
 
 - Metrics storage. Metrics are deferred because their data model (temporality,
   histograms) is the hardest to map to Parquet.
@@ -93,7 +93,7 @@ when the daemon is stopped; it just sees no new data.
 | Logs | `~/Library/Logs/quacktel/` | journald (systemd user unit) |
 | Config | `$XDG_CONFIG_HOME/quacktel/config.toml` (`~/.config/…`) | same |
 
-The data directory is created `0700`, and its files `0600`. `doctor` warns about
+The data directory is created `0700`, and its files `0600`. `doctor` fails on
 looser permissions.
 
 ### Layout
@@ -135,7 +135,7 @@ as a path as-is:
   that have received records since startup. Past the cap, records are rejected
   via OTLP `partial_success`, which bounds memory. Directories already on disk
   don't count until they receive data. On-disk service directories are bounded
-  by M3 retention, which must remove expired service directories.
+  by retention, which removes expired service directories.
 - Each service is flushed and compacted independently, so many quiet services
   produce more small files. Flushes only happen when there is data, and
   compaction runs per service.
@@ -299,12 +299,12 @@ changes (never for `updated_at` alone), once at startup and once at shutdown.
   The token globs match credential-shaped keys (`access_token`, `x-auth-token`)
   but not usage counts such as Claude Code's `input_tokens` or `max_tokens`.
 - Keys are case-folded and `-` is folded to `_`, so `X-API-KEY` matches `*api_key*`.
-- `config.toml` is deferred. M1 uses flags plus the built-in globs.
+- `config.toml` is deferred; `serve` currently uses flags plus the built-in globs.
 - **Limitation:** log bodies and free-text values are not scanned. Prompts,
   tool inputs and file contents sent by agents (for example Claude Code with
   `OTEL_LOG_USER_PROMPTS=1`) are stored as received. Claude Code also sends
   `user.email` on events, and it isn't masked. The docs must say this
-  plainly. Value scanning is a v0.2 candidate.
+  plainly. Value scanning is future work.
 
 ## Read path
 
@@ -324,10 +324,10 @@ SET threads = 2;
 SET lock_configuration = true;
 ```
 
-The `logs` and `spans` views list exactly the files in the manifests and are
-created **before** locking. Each query refreshes them when a manifest has
-changed. A signal with no files gets a typed empty view, so queries against it
-still work.
+The `logs` and `spans` views list exactly the files in the manifests. They are
+created on `Open` (after locking) and refreshed on each query when a manifest
+has changed. A signal with no files gets a typed empty view, so queries against
+it still work.
 
 **Globbing Parquet is unsupported.** `read_parquet('…/*.parquet')` sees files a
 manifest has retired or not yet published, and compaction makes it return
@@ -337,8 +337,9 @@ duplicate rows. Query `FROM logs` or `FROM spans`.
 resolve the name to `<svc-dir>` and set `allowed_directories` to that directory
 only. The restriction is enforced by DuckDB, not by the tools, so the `sql` tool
 can't read other services' files with `read_parquet` either. In a scoped session,
-`list_services` returns only that service, and the `service` argument is
-ignored. Unscoped sessions read every service's manifest and union the files, and
+`list_services` returns only that service, and passing a different `service`
+argument returns an `IsError` input error (omitting it or passing the scoped
+service both work). Unscoped sessions read every service's manifest and union the files, and
 their `allowed_directories` is `<data dir>/services/` only. `otlp-headers`,
 `stats.json` and `.lock` live in `<data dir>/` outside DuckDB's reach (`Open`
 rejects an unscoped `AllowedDir` outside `<data dir>/services`; manifests live
@@ -444,7 +445,7 @@ passes the SELECT guard first.
 
 ### `quacktel query`
 
-Prints a table on a TTY and JSON otherwise (`--format table|json|csv`).
+Prints a table on a TTY and JSON otherwise (`--format auto|table|json`).
 It uses the same connection and guardrails as `sql`.
 
 ## Background service
@@ -455,7 +456,7 @@ It uses the same connection and guardrails as `sql`.
   through `encoding/xml` and written atomically with mode 0644. Its keys:
   - `Label`
   - `ProgramArguments`: `[<bin>, "--log-file", "<home>/Library/Logs/quacktel/serve.log", "serve", "--auth", <passthrough...>]`,
-    with the absolute path of the running binary (e.g. `~/go/bin/quacktel`)
+    with the absolute path of the running binary (e.g. `~/.local/bin/quacktel`)
   - `RunAtLoad` is `<true/>`
   - `KeepAlive` is `{SuccessfulExit: <false/>}`, so a crash restarts but a clean
     exit doesn't
@@ -581,9 +582,7 @@ claude mcp add quacktel -- "$(command -v quacktel)" mcp
 
 or paste the `env --mcp` JSON into the client's MCP config. The docs cover
 Claude Code and common SDKs. Claude Code's cost and token data arrives as log
-events (`event_name`), so v0.1 covers agent self-analysis without metrics.
-(Verify the current event names and attributes against the Claude Code
-monitoring docs in M1.)
+events (`event_name`), covering agent self-analysis without metrics.
 
 ### Example app
 
@@ -712,19 +711,22 @@ overrides).
 - **Linux (M7):** archives ship but are untested; M7 adds the oldest-glibc
   build image, .deb/.rpm via `nfpms` and the systemd user unit.
 
-## Code layout (proposed)
+## Code layout
 
 ```
 cmd/quacktel/            # Kong CLI, following parquet-arrow-search
 internal/receiver/       # HTTP handler, gates, OTLP decode
-internal/redact/
-internal/arrowconv/      # OTLP → Arrow builders (logs, spans)
-internal/store/          # flush, manifest, compaction, retention, paths
+internal/redact/         # attribute key redaction
+internal/table/          # OTLP → Arrow builders and schemas (logs, spans)
+internal/manifest/       # per-service manifest read/write, service dir slugging
+internal/paths/          # platform data/log dirs, permission checks, otlp-headers
+internal/store/          # flush, compaction, retention, cleanup, flock
 internal/engine/         # DuckDB open + hardening, view refresh, SELECT guard
-internal/tools/          # typed tool → SQL templates (shared by mcp + query)
-internal/mcpserver/      # stdio MCP
-internal/service/        # launchd / systemd user unit
-internal/doctor/
+internal/tools/          # typed tool → SQL templates for mcp (with toolstest fixtures)
+internal/mcpserver/      # stdio MCP server
+internal/service/        # launchd agent management (systemd in M7)
+internal/logfile/        # rotating file writer for --log-file
+internal/doctor/         # read-only health checks
 ```
 
 Reused from parquet-arrow-search: Kong CLI conventions, Arrow batch handling,
@@ -755,7 +757,7 @@ Not reused: Substrait, Participle SQL, and the custom executor.
   current `serve` process.
 
 - **Cross-service visibility:** an unscoped `mcp` session can read every
-  project's telemetry, including prompts. This is the accepted default for v0.1.
+  project's telemetry, including prompts. This is the accepted default.
   Use `quacktel mcp --service <name>` for untrusted repos or client separation.
   Scoping (`allowed_directories` plus per-service views) is a real boundary
   only for the MCP path: an agent with unrestricted shell or file access can
@@ -765,18 +767,19 @@ Not reused: Substrait, Participle SQL, and the custom executor.
   can write records labelled as another service, including text crafted to act
   as instructions to an agent. Tool output labels log and span content as
   untrusted data, and the docs warn about it. Sender authentication (for
-  example a per-service token) is a v0.2 candidate.
+  example a per-service token) is future work.
 - **No dedup on write:** a gateway retry (OpenShell) stores duplicate rows.
   Deduplicate in queries, for example on `ocsf.metadata.uid`.
 - **Body content isn't redacted:** agent prompts and tool I/O are stored as
   received, so agents using the MCP tools see unredacted bodies. Mitigations
   are clear docs, `0700` permissions, retention and `mcp --service`. Value
-  scanning is a v0.2 candidate.
+  scanning is future work.
 - **`env --auth` prints the bearer token** to stdout, so avoid pasting its
   output into logs or shared terminals.
-- **Tool output can still be large:** strings are cut at 2000 characters and
-  rows at 500, but one result can carry many long fields; agents should narrow
-  the window rather than raise limits.
+- **Tool output can still be truncated on wide rows:** responses are capped at
+  40,000 JSON characters (dropping `attrs` and `resource_attrs` first for typed
+  tools, then rows) with strings cut at 2,000 characters; agents should narrow
+  the window or select specific columns rather than raise limits.
 - **DuckDB hardening semantics vary by version.** They are verified in M0 and
   covered by tests that must fail if a setting stops taking effect.
 - **Provenance trusts the release pipeline:** anyone who can edit

@@ -3,7 +3,7 @@ steps:
     key: quality_checks
     steps:
       - label: ":golangci-lint: lint"
-        retry:
+        retry: &retry
           automatic:
             # mise-cache exits 75 when GitHub downloads fail.
             - exit_status: 75
@@ -17,10 +17,7 @@ steps:
               name: go_lint
 
       - label: ":go: test"
-        retry:
-          automatic:
-            - exit_status: 75
-              limit: 2
+        retry: *retry
         # Same split as mise run test, as go test -json for the annotation; the soak run appends to the same file.
         commands:
           - go test -race -count=1 -json -coverprofile=coverage.out -skip '^TestSoakSimulated$' ./... > tests.json
@@ -47,10 +44,7 @@ steps:
           - macos-medium
           - linux-small
           - linux-arm64-small
-        retry:
-          automatic:
-            - exit_status: 75
-              limit: 2
+        retry: *retry
         command: goreleaser release --snapshot --clean
         plugins:
           - ./.buildkite/plugins/mise-cache: ~
