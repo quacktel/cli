@@ -93,8 +93,8 @@ when the daemon is stopped; it just sees no new data.
 | Logs | `~/Library/Logs/quacktel/` | journald (systemd user unit) |
 | Config | `$XDG_CONFIG_HOME/quacktel/config.toml` (`~/.config/…`) | same |
 
-The data directory is created `0700`, and its files `0600`. `doctor` fails on
-looser permissions.
+The data directory is created `0700`, and its files `0600`. `doctor` fails if
+the data directory is looser than `0700` or `otlp-headers` is looser than `0600`.
 
 ### Layout
 
@@ -406,16 +406,20 @@ Defaults shared by the typed tools:
   window.
 - **Limit:** `limit` defaults to 100 (20 for `search_logs`, whose rows carry many
   attributes) and is capped at 500. A capped result sets `truncated`.
-- **Response budget:** each result is capped at 40,000 JSON characters, to stay
-  under Claude Code's 25k-token MCP output cap. Rows that would exceed it are
-  dropped, `truncated` is set, and `note` adds a size-cap sentence so agents
-  narrow the query instead of raising `limit`. For the typed tools, if the rows
-  do not all fit, the `attrs` and `resource_attrs` columns are removed from every
-  row first (all or nothing), `truncated` is set, and `note` says attrs were
-  omitted; rows are dropped only if the result still does not fit. `sql` never
-  removes columns, because the agent chose them; it only drops rows. `get_trace`
-  shares one budget across spans and logs, spans first; once spans are cut it
-  returns no logs. `describe_schema` examples are cut at 200 characters.
+- **Response budget:** row-returning tools (`list_services`, `search_logs`,
+  `find_spans`, `get_trace`, `sql`) cap each result at 40,000 JSON characters,
+  to stay under Claude Code's 25k-token MCP output cap. Rows that would exceed
+  it are dropped, `truncated` is set, and `note` adds a size-cap sentence so
+  agents narrow the query instead of raising `limit`. For the typed tools, if
+  the rows do not all fit, the `attrs` and `resource_attrs` columns are removed
+  from every row first (all or nothing), `truncated` is set, and `note` says
+  attrs were omitted; rows are dropped only if the result still does not fit.
+  `sql` never removes columns, because the agent chose them; it only drops rows.
+  `get_trace` shares one budget across spans and logs, spans first; once spans
+  are cut it returns no logs. `describe_schema` does not use the 40,000-character
+  budget: it limits each signal to 50 top attribute keys and cuts example values
+  at 200 characters, so very long attribute key names can still produce a larger
+  response.
 - **Truncation:** strings longer than 2000 characters are cut and marked
   `…[truncated N chars]`, and `truncated` is set.
 - **Untrusted data:** every result carries a `note` saying the content is
@@ -776,10 +780,13 @@ Not reused: Substrait, Participle SQL, and the custom executor.
   scanning is future work.
 - **`env --auth` prints the bearer token** to stdout, so avoid pasting its
   output into logs or shared terminals.
-- **Tool output can still be truncated on wide rows:** responses are capped at
-  40,000 JSON characters (dropping `attrs` and `resource_attrs` first for typed
-  tools, then rows) with strings cut at 2,000 characters; agents should narrow
-  the window or select specific columns rather than raise limits.
+- **Tool output can still be truncated or large:** row-returning tools cap
+  responses at 40,000 JSON characters (dropping `attrs` and `resource_attrs`
+  first for typed tools, then rows) with strings cut at 2,000 characters; agents
+  should narrow the window or select specific columns rather than raise limits.
+  `describe_schema` is outside the 40,000-character cap (it bounds keys to 50
+  per signal and example values to 200 characters, not key length), so very long
+  attribute keys can still produce a large response; capping it is future work.
 - **DuckDB hardening semantics vary by version.** They are verified in M0 and
   covered by tests that must fail if a setting stops taking effect.
 - **Provenance trusts the release pipeline:** anyone who can edit
