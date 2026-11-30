@@ -344,13 +344,13 @@ func TestServeAuth(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 	token := readToken(t, dir)
-	require.NotContains(t, p.stderr.String(), token)
-	require.Contains(t, p.stderr.String(), "otlp-headers")
 
 	require.Equal(t, http.StatusUnauthorized, post(t, url, "application/json", body))
 	require.Equal(t, http.StatusOK, post(t, url, "application/json", body, "Authorization", "Bearer "+token))
 	require.NoError(t, p.cmd.Process.Signal(syscall.SIGTERM))
 	require.NoError(t, p.wait(t), p.stderr.String())
+	require.NotContains(t, p.stderr.String(), token)
+	require.Contains(t, p.stderr.String(), "otlp-headers")
 
 	raw, err := os.ReadFile(filepath.Join(dir, "stats.json"))
 	require.NoError(t, err)
@@ -835,12 +835,23 @@ func TestServeAuthDoesNotCreateHeadersOnStartupFailure(t *testing.T) {
 	require.Error(t, err)
 	require.NoFileExists(t, filepath.Join(dir, "otlp-headers"))
 
-	// A bind failure (port already in use) must not leave otlp-headers behind.
+	// A bind failure (port already in use) must not leave a newly created otlp-headers behind,
+	// and must preserve a pre-existing otlp-headers file.
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = ln.Close() })
 	bindDir := dataDir(t)
+	_, stderr, err := runBinHome(t, t.TempDir(), "serve", "--auth", "--data-dir", bindDir, "--listen", ln.Addr().String())
+	require.Error(t, err)
+	require.NotContains(t, stderr, "auth enabled")
+	require.NoFileExists(t, filepath.Join(bindDir, "otlp-headers"))
+
+	existing := "authorization=Bearer " + strings.Repeat("a", 64) + "\n"
+	existingPath := filepath.Join(bindDir, "otlp-headers")
+	require.NoError(t, os.WriteFile(existingPath, []byte(existing), 0o600))
 	_, _, err = runBinHome(t, t.TempDir(), "serve", "--auth", "--data-dir", bindDir, "--listen", ln.Addr().String())
 	require.Error(t, err)
-	require.NoFileExists(t, filepath.Join(bindDir, "otlp-headers"))
+	got, err := os.ReadFile(existingPath)
+	require.NoError(t, err)
+	require.Equal(t, existing, string(got))
 }
