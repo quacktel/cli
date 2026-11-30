@@ -10,7 +10,7 @@ import (
 
 const (
 	SchemaVersionKey = "quacktel.schema_version"
-	SchemaVersion    = "1"
+	schemaVersion    = "1"
 	SignalKey        = "quacktel.signal"
 
 	unknownService = "unknown_service"

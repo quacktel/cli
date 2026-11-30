@@ -127,9 +127,6 @@ type Store struct {
 	capExceeded bool
 }
 
-// ServiceDir is the manifest package's mapping, aliased for brevity.
-var ServiceDir = manifest.ServiceDir
-
 func Open(ctx context.Context, opts Options) (*Store, error) {
 	if opts.MaxServices == 0 {
 		opts.MaxServices = defaultMaxServices
@@ -221,7 +218,7 @@ func (s *Store) load(dir string) error {
 	if err != nil {
 		return err
 	}
-	if filepath.Join(filepath.Dir(dir), ServiceDir(m.ServiceName)) != dir {
+	if filepath.Join(filepath.Dir(dir), manifest.ServiceDir(m.ServiceName)) != dir {
 		return fmt.Errorf("manifest in %s names service %q, which maps to a different directory", dir, m.ServiceName)
 	}
 
@@ -331,7 +328,7 @@ func describe(path, rel, signal string) (manifest.File, error) {
 func (s *Store) tmpDir() string { return filepath.Join(s.opts.DataDir, ".tmp") }
 
 func (s *Store) serviceDir(name string) string {
-	return filepath.Join(s.opts.DataDir, "services", ServiceDir(name))
+	return filepath.Join(s.opts.DataDir, "services", manifest.ServiceDir(name))
 }
 
 func (s *Store) newService(dir string, m manifest.Manifest) *service {

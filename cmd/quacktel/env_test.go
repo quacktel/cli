@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/quacktel/cli/internal/paths"
 	"github.com/quacktel/cli/internal/service"
 )
 
@@ -110,7 +111,7 @@ func TestEnvAuth(t *testing.T) {
 	require.Equal(t, "authorization=Bearer "+token, cfg.Env["OTEL_EXPORTER_OTLP_HEADERS"])
 
 	// Wide permissions on otlp-headers must be rejected by env --auth too.
-	require.NoError(t, os.Chmod(filepath.Join(dir, otlpHeadersFile), 0o644))
+	require.NoError(t, os.Chmod(filepath.Join(dir, paths.OTLPHeadersFile), 0o644))
 	_, err = runBin(t, "env", "--auth", "--data-dir", dir)
 	require.Error(t, err)
 }
@@ -122,8 +123,8 @@ func TestEnvAuthReadsInstalledServiceDataDir(t *testing.T) {
 	label := randomLabel(t)
 	const tokenA = "authorization=Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	const tokenB = "authorization=Bearer bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	require.NoError(t, os.WriteFile(filepath.Join(dir, otlpHeadersFile), []byte(tokenA+"\n"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(other, otlpHeadersFile), []byte(tokenB+"\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, paths.OTLPHeadersFile), []byte(tokenA+"\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(other, paths.OTLPHeadersFile), []byte(tokenB+"\n"), 0o600))
 
 	m := &service.Manager{Label: label, Home: home}
 	data, err := service.Render(service.Plist{

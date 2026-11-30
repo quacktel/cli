@@ -16,7 +16,7 @@ import (
 const spanFixedRowBytes = 8 * 6
 
 func SpansSchema() *arrow.Schema {
-	meta := arrow.NewMetadata([]string{SchemaVersionKey, SignalKey}, []string{SchemaVersion, "spans"})
+	meta := arrow.NewMetadata([]string{SchemaVersionKey, SignalKey}, []string{schemaVersion, "spans"})
 	str := arrow.BinaryTypes.String
 	i64 := arrow.PrimitiveTypes.Int64
 	attrs := arrow.MapOf(str, str)

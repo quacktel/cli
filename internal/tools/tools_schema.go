@@ -5,6 +5,8 @@ import (
 	"fmt"
 )
 
+const topAttrKeys = 50
+
 type DescribeSchemaInput struct {
 	Service   string `json:"service,omitempty" jsonschema:"Only count attribute keys for this service."`
 	EventName string `json:"event_name,omitempty" jsonschema:"Only count log attribute keys for this event name; spans are unaffected."`

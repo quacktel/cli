@@ -116,12 +116,6 @@ func isTempBinary(exe, tmp string) bool {
 	return strings.Contains(exe, "/go-build")
 }
 
-func validateServeArgs(args []string) error {
-	_, err := parseServeArgs(args)
-
-	return err
-}
-
 // withDataDir swaps the value of --data-dir for abs, because launchd runs with cwd / and a relative path would move the store.
 func withDataDir(args []string, abs string) []string {
 	out := slices.Clone(args)

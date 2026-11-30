@@ -306,8 +306,6 @@ func saveStats(dir string, sf statsFile) (err error) {
 	return nil
 }
 
-const otlpHeadersFile = paths.OTLPHeadersFile
-
 // loadOrCreateOTLPHeaders keeps an existing file across restarts; createdPath is non-empty only when this call created it.
 func loadOrCreateOTLPHeaders(dir string) (token, createdPath string, err error) {
 	token, err = paths.ReadOTLPHeaders(dir)
