@@ -141,7 +141,12 @@ func (p *serveProc) wait(t *testing.T) error {
 
 func (p *serveProc) stop(t *testing.T) {
 	t.Helper()
-	require.NoError(t, p.cmd.Process.Signal(syscall.SIGTERM))
+	p.stopWith(t, syscall.SIGTERM)
+}
+
+func (p *serveProc) stopWith(t *testing.T, sig os.Signal) {
+	t.Helper()
+	require.NoError(t, p.cmd.Process.Signal(sig))
 	require.NoError(t, p.wait(t), p.stderr.String())
 }
 

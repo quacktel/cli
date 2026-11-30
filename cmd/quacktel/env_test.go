@@ -93,7 +93,8 @@ func TestEnvAuth(t *testing.T) {
 
 	p := startServe(t, freeAddr(t), dir, "--auth")
 	token := readToken(t, dir)
-	p.stop(t)
+	// Exercises SIGINT shutdown as well as SIGTERM.
+	p.stopWith(t, os.Interrupt)
 
 	out, err := runBin(t, "env", "--auth", "--data-dir", dir)
 	require.NoError(t, err)

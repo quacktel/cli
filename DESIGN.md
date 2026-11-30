@@ -340,9 +340,9 @@ can't read other services' files with `read_parquet` either. In a scoped session
 `list_services` returns only that service, and the `service` argument is
 ignored. Unscoped sessions read every service's manifest and union the files, and
 their `allowed_directories` is `<data dir>/services/` only. `otlp-headers`,
-`stats.json`, `.lock` and the manifests are outside DuckDB's reach (the engine
-reads manifests with Go, and `Open` rejects an unscoped `AllowedDir` outside
-`<data dir>/services`).
+`stats.json` and `.lock` live in `<data dir>/` outside DuckDB's reach (`Open`
+rejects an unscoped `AllowedDir` outside `<data dir>/services`; manifests live
+inside each `<svc-dir>` and are read by Go to build the views).
 
 **Verified in M0 (DuckDB 2.0.0, duckdb-go v2.20000.0):**
 
@@ -380,7 +380,7 @@ reads manifests with Go, and `Open` rejects an unscoped `AllowedDir` outside
 - A per-query timeout (default 10s) applies. `query` caps rows at 1,000 by
   default; the `sql` tool caps them at 500 (see below).
 - Unscoped sessions can read only `<data dir>/services/`; `read_text` on
-  `otlp-headers` (the bearer token), `stats.json` or a manifest fails with a
+  `otlp-headers` (the bearer token), `stats.json` or `.lock` fails with a
   permission error.
 - Scoped sessions (`--service`) narrow the connection two ways: `allowed_directories`
   shrinks to that service's directory, and the `logs`/`spans` views are built
