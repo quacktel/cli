@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/quacktel/cli/internal/paths"
-	"github.com/quacktel/cli/internal/service"
 )
 
 const envDefault = `export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
@@ -94,8 +93,7 @@ func TestEnvAuth(t *testing.T) {
 
 	p := startServe(t, freeAddr(t), dir, "--auth")
 	token := readToken(t, dir)
-	require.NoError(t, p.cmd.Process.Signal(os.Interrupt))
-	require.NoError(t, p.wait(t), p.stderr.String())
+	p.stop(t)
 
 	out, err := runBin(t, "env", "--auth", "--data-dir", dir)
 	require.NoError(t, err)
@@ -126,15 +124,7 @@ func TestEnvAuthReadsInstalledServiceDataDir(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, paths.OTLPHeadersFile), []byte(tokenA+"\n"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(other, paths.OTLPHeadersFile), []byte(tokenB+"\n"), 0o600))
 
-	m := &service.Manager{Label: label, Home: home}
-	data, err := service.Render(service.Plist{
-		Label:            label,
-		ProgramArguments: []string{"/nonexistent/quacktel", "serve", "--auth", "--data-dir", dir},
-		LogPath:          filepath.Join(home, "launchd.log"),
-	})
-	require.NoError(t, err)
-	require.NoError(t, os.MkdirAll(filepath.Dir(m.PlistPath()), 0o755))
-	require.NoError(t, os.WriteFile(m.PlistPath(), data, 0o644))
+	writeTestPlist(t, home, label, []string{"/nonexistent/quacktel", "serve", "--auth", "--data-dir", dir})
 
 	out, stderr, err := runBinHome(t, home, "env", "--auth", "--label", label)
 	require.NoError(t, err, stderr)

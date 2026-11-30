@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -17,23 +18,23 @@ import (
 )
 
 type serviceCmd struct {
-	Install   serviceInstallCmd `cmd:"" help:"Install and start the launchd agent. Pass serve flags after --."`
-	Uninstall serviceLabelCmd   `cmd:"" help:"Stop and remove the launchd agent."`
-	Restart   serviceRestartCmd `cmd:"" help:"Restart the launchd agent."`
-	Status    serviceStatusCmd  `cmd:"" help:"Show the launchd agent's state and recorded command."`
+	Install   serviceInstallCmd   `cmd:"" help:"Install and start the launchd agent. Pass serve flags after --."`
+	Uninstall serviceUninstallCmd `cmd:"" help:"Stop and remove the launchd agent."`
+	Restart   serviceRestartCmd   `cmd:"" help:"Restart the launchd agent."`
+	Status    serviceStatusCmd    `cmd:"" help:"Show the launchd agent's state and recorded command."`
 }
 
 type serviceLabel struct {
 	Label string `hidden:"" help:"launchd label, overridden by tests." default:"${service_label}"`
 }
 
-func (l serviceLabel) manager(globals *Globals) (*service.Manager, error) {
+func (l serviceLabel) manager(logger *slog.Logger) (*service.Manager, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, fmt.Errorf("failed to find the home directory: %w", err)
 	}
 
-	return &service.Manager{Label: l.Label, Home: home, UID: os.Getuid(), Logger: globals.Logger}, nil
+	return &service.Manager{Label: l.Label, Home: home, UID: os.Getuid(), Logger: logger}, nil
 }
 
 type serviceInstallCmd struct {
@@ -151,7 +152,7 @@ func (c *serviceInstallCmd) Run(ctx context.Context, globals *Globals, w io.Writ
 	if !c.AllowTempBinary && isTempBinary(exe, os.TempDir()) {
 		return fmt.Errorf("refusing to install a temporary binary (%s); install quacktel first, e.g. mise run install", exe)
 	}
-	m, err := c.manager(globals)
+	m, err := c.manager(globals.Logger)
 	if err != nil {
 		return err
 	}
@@ -172,12 +173,12 @@ func (c *serviceInstallCmd) Run(ctx context.Context, globals *Globals, w io.Writ
 	return err
 }
 
-type serviceLabelCmd struct {
+type serviceUninstallCmd struct {
 	serviceLabel
 }
 
-func (c *serviceLabelCmd) Run(ctx context.Context, globals *Globals) error {
-	m, err := c.manager(globals)
+func (c *serviceUninstallCmd) Run(ctx context.Context, globals *Globals) error {
+	m, err := c.manager(globals.Logger)
 	if err != nil {
 		return err
 	}
@@ -190,7 +191,7 @@ type serviceRestartCmd struct {
 }
 
 func (c *serviceRestartCmd) Run(ctx context.Context, globals *Globals) error {
-	m, err := c.manager(globals)
+	m, err := c.manager(globals.Logger)
 	if err != nil {
 		return err
 	}
@@ -203,7 +204,7 @@ type serviceStatusCmd struct {
 }
 
 func (c *serviceStatusCmd) Run(ctx context.Context, globals *Globals, w io.Writer) error {
-	m, err := c.manager(globals)
+	m, err := c.manager(globals.Logger)
 	if err != nil {
 		return err
 	}

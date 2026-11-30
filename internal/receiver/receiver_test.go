@@ -279,21 +279,14 @@ func TestSinkOutcomes(t *testing.T) {
 	})
 }
 
-func TestInFlightCap(t *testing.T) {
-	arrived := make(chan struct{}, 2)
-	release := make(chan struct{})
-	f := startWith(t, receiver.Options{Addr: "127.0.0.1:0", MaxInFlight: 2}, func(context.Context, plog.Logs) (int64, string, error) {
-		arrived <- struct{}{}
-		<-release
-		return 0, "", nil
-	})
+func assertInFlightCap(t *testing.T, f *fixture, path string, body []byte, arrived, release chan struct{}) {
+	t.Helper()
 
-	body := sampleProto(t, 1)
 	statuses := make(chan int, 2)
 	errs := make(chan error, 2)
 	for range 2 {
 		go func() {
-			hr, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+f.srv.Addr()+"/v1/logs", bytes.NewReader(body))
+			hr, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+f.srv.Addr()+path, bytes.NewReader(body))
 			if err != nil {
 				errs <- err
 				return
@@ -311,7 +304,7 @@ func TestInFlightCap(t *testing.T) {
 	<-arrived
 	<-arrived
 
-	resp := f.do(t, req{body: sampleProto(t, 1)})
+	resp := f.do(t, req{path: path, body: body})
 	require.Equal(t, http.StatusTooManyRequests, resp.StatusCode)
 	require.Equal(t, "1", resp.Header.Get("Retry-After"))
 	require.EqualValues(t, 1, f.srv.Stats().Responses429)
@@ -322,7 +315,18 @@ func TestInFlightCap(t *testing.T) {
 		require.NoError(t, <-errs)
 	}
 	// Slots are released as handlers finish, so a later request gets through.
-	require.Equal(t, http.StatusOK, f.do(t, req{body: sampleProto(t, 1)}).StatusCode)
+	require.Equal(t, http.StatusOK, f.do(t, req{path: path, body: body}).StatusCode)
+}
+
+func TestInFlightCap(t *testing.T) {
+	arrived := make(chan struct{}, 2)
+	release := make(chan struct{})
+	f := startWith(t, receiver.Options{Addr: "127.0.0.1:0", MaxInFlight: 2}, func(context.Context, plog.Logs) (int64, string, error) {
+		arrived <- struct{}{}
+		<-release
+		return 0, "", nil
+	})
+	assertInFlightCap(t, f, "/v1/logs", sampleProto(t, 1), arrived, release)
 }
 
 func TestMetricsDropped(t *testing.T) {
@@ -558,37 +562,5 @@ func TestTracesInFlightCap(t *testing.T) {
 		<-release
 		return 0, "", nil
 	})
-
-	body := tracesProto(t, 1)
-	statuses := make(chan int, 2)
-	errs := make(chan error, 2)
-	for range 2 {
-		go func() {
-			hr, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+f.srv.Addr()+"/v1/traces", bytes.NewReader(body))
-			if err != nil {
-				errs <- err
-				return
-			}
-			hr.Header.Set("Content-Type", "application/x-protobuf")
-			resp, err := http.DefaultClient.Do(hr)
-			if err != nil {
-				errs <- err
-				return
-			}
-			statuses <- resp.StatusCode
-			errs <- resp.Body.Close()
-		}()
-	}
-	<-arrived
-	<-arrived
-
-	resp := f.do(t, req{path: "/v1/traces", body: body})
-	require.Equal(t, http.StatusTooManyRequests, resp.StatusCode)
-	require.Equal(t, "1", resp.Header.Get("Retry-After"))
-
-	close(release)
-	for range 2 {
-		require.Equal(t, http.StatusOK, <-statuses)
-		require.NoError(t, <-errs)
-	}
+	assertInFlightCap(t, f, "/v1/traces", tracesProto(t, 1), arrived, release)
 }

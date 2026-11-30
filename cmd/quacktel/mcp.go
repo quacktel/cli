@@ -23,12 +23,9 @@ type mcpCmd struct {
 
 // Run serves MCP over stdio, so stdout carries protocol only and logs go to stderr.
 func (c *mcpCmd) Run(ctx context.Context, globals *Globals) error {
-	dir := c.DataDir
-	if dir == "" {
-		var err error
-		if dir, err = paths.DataDir(); err != nil {
-			return err
-		}
+	dir, err := resolveDataDir(c.DataDir)
+	if err != nil {
+		return err
 	}
 	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("no data dir at %s; run quacktel service install (or quacktel serve) first", dir)
@@ -43,9 +40,9 @@ func (c *mcpCmd) Run(ctx context.Context, globals *Globals) error {
 	}
 	defer e.Close()
 
-	v, _ := buildInfo()
-	if version != "" {
-		v = version
+	v := version
+	if v == "" {
+		v, _ = buildInfo()
 	}
 	srv := mcpserver.New(&tools.Runner{Eng: e, Now: time.Now, Service: c.Service}, mcpserver.Options{
 		SQL: !c.NoSQL, Version: v, Logger: globals.Logger,

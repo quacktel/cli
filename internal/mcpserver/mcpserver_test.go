@@ -8,31 +8,19 @@ import (
 	"regexp"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 
-	"github.com/quacktel/cli/internal/engine"
 	"github.com/quacktel/cli/internal/manifest"
 	"github.com/quacktel/cli/internal/mcpserver"
-	"github.com/quacktel/cli/internal/tools"
 	"github.com/quacktel/cli/internal/tools/toolstest"
 )
 
 func connect(t *testing.T, dir, service string, sql bool) *mcp.ClientSession {
 	t.Helper()
 
-	opts := engine.Options{AllowedDir: filepath.Join(dir, "services"), DataDir: dir}
-	if service != "" {
-		opts.Service = service
-		opts.AllowedDir = filepath.Join(dir, "services", manifest.ServiceDir(service))
-	}
-	e, err := engine.Open(t.Context(), opts)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, e.Close()) })
-
-	r := &tools.Runner{Eng: e, Now: func() time.Time { return toolstest.Now }, Service: service}
+	r := toolstest.NewRunner(t, dir, service)
 	srv := mcpserver.New(r, mcpserver.Options{SQL: sql, Version: "test"})
 
 	ctx, cancel := context.WithCancel(t.Context())

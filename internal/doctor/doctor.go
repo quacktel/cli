@@ -201,15 +201,7 @@ func checkAgent(ctx context.Context, cfg Config, label, plistPath, fix string) C
 		return check("service", Fail, "recorded binary %s is missing; run %s", recorded, fix)
 	}
 
-	var warning string
-	if resolved, err := filepath.EvalSymlinks(recorded); err == nil && cfg.Exe != "" {
-		if want, err := filepath.EvalSymlinks(cfg.Exe); err == nil && resolved != want {
-			warning = fmt.Sprintf("%s runs %s but this is %s", label, resolved, want)
-			if label == cfg.Label {
-				warning += "; run quacktel service install to update it"
-			}
-		}
-	}
+	warning := exeMismatchWarning(recorded, cfg.Exe, label, cfg.Label)
 
 	if cfg.Launchctl != nil {
 		// Status reads the plist from Home, so derive it from the plist's own location.
@@ -230,6 +222,26 @@ func checkAgent(ctx context.Context, cfg Config, label, plistPath, fix string) C
 	}
 
 	return check("service", OK, "%s running %s", label, recorded)
+}
+
+func exeMismatchWarning(recorded, current, label, ownLabel string) string {
+	if current == "" {
+		return ""
+	}
+	resolved, err := filepath.EvalSymlinks(recorded)
+	if err != nil {
+		return ""
+	}
+	want, err := filepath.EvalSymlinks(current)
+	if err != nil || resolved == want {
+		return ""
+	}
+	warning := fmt.Sprintf("%s runs %s but this is %s", label, resolved, want)
+	if label == ownLabel {
+		warning += "; run quacktel service install to update it"
+	}
+
+	return warning
 }
 
 type stats struct {
@@ -298,49 +310,65 @@ func humanBytes(n int64) string {
 	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
 }
 
+type manifestSummary struct {
+	files    int
+	rows     int64
+	missing  []string
+	unlisted int
+}
+
+func inspectServiceManifest(l manifest.Loaded) manifestSummary {
+	var sum manifestSummary
+	known := make(map[string]struct{}, len(l.Manifest.Files)+len(l.Manifest.Retired))
+	for _, f := range l.Manifest.Files {
+		known[f.Path] = struct{}{}
+		sum.files++
+		sum.rows += f.Rows
+		full := filepath.Join(l.Dir, f.Path)
+		if _, err := os.Stat(full); err != nil {
+			sum.missing = append(sum.missing, full)
+		}
+	}
+	for _, r := range l.Manifest.Retired {
+		known[r.Path] = struct{}{}
+	}
+	_ = filepath.WalkDir(l.Dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".parquet") {
+			return nil //nolint:nilerr // an unreadable entry just isn't counted
+		}
+		if rel, err := filepath.Rel(l.Dir, path); err == nil {
+			if _, ok := known[rel]; !ok {
+				sum.unlisted++
+			}
+		}
+
+		return nil
+	})
+
+	return sum
+}
+
 func checkManifests(cfg Config) Check {
 	loaded, err := manifest.Glob(cfg.DataDir)
 	if err != nil {
 		return check("manifests", Fail, "%v", err)
 	}
 
-	var files int
-	var rows int64
-	var missing []string
-	var unlisted int
+	var total manifestSummary
 	for _, l := range loaded {
-		known := map[string]struct{}{}
-		for _, f := range l.Manifest.Files {
-			known[f.Path] = struct{}{}
-			files++
-			rows += f.Rows
-			if _, err := os.Stat(filepath.Join(l.Dir, f.Path)); err != nil {
-				missing = append(missing, filepath.Join(l.Dir, f.Path))
-			}
-		}
-		for _, r := range l.Manifest.Retired {
-			known[r.Path] = struct{}{}
-		}
-		_ = filepath.WalkDir(l.Dir, func(path string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".parquet") {
-				return nil //nolint:nilerr // an unreadable entry just isn't counted
-			}
-			if rel, err := filepath.Rel(l.Dir, path); err == nil {
-				if _, ok := known[rel]; !ok {
-					unlisted++
-				}
-			}
-
-			return nil
-		})
+		sum := inspectServiceManifest(l)
+		total.files += sum.files
+		total.rows += sum.rows
+		total.missing = append(total.missing, sum.missing...)
+		total.unlisted += sum.unlisted
 	}
 
-	summary := fmt.Sprintf("%d services, %d files, %d rows", len(loaded), files, rows)
+	summary := fmt.Sprintf("%d services, %d files, %d rows", len(loaded), total.files, total.rows)
 	switch {
-	case len(missing) > 0:
-		return check("manifests", Fail, "%d listed files are missing, first %s; %s", len(missing), missing[0], summary)
-	case unlisted > 0:
-		return check("manifests", Warn, "%d parquet files are not in any manifest; %s", unlisted, summary)
+	case len(total.missing) > 0:
+		return check("manifests", Fail, "%d listed files are missing, first %s; %s", len(total.missing), total.missing[0], summary)
+	case total.unlisted > 0:
+		return check("manifests", Warn, "%d parquet files are not in any manifest; %s", total.unlisted, summary)
 	}
 
 	return check("manifests", OK, "%s", summary)

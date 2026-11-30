@@ -6,13 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"text/tabwriter"
 
 	"github.com/alecthomas/kong"
 
 	"github.com/quacktel/cli/internal/doctor"
-	"github.com/quacktel/cli/internal/paths"
 	"github.com/quacktel/cli/internal/service"
 )
 
@@ -31,11 +29,28 @@ type doctorCmd struct {
 }
 
 func (c *doctorCmd) Run(ctx context.Context, kctx *kong.Context, w io.Writer) error {
-	home, err := os.UserHomeDir()
+	cfg, err := c.resolveConfig(kctx)
 	if err != nil {
-		return fmt.Errorf("failed to find the home directory: %w", err)
+		return err
 	}
-	m := &service.Manager{Label: c.Label, Home: home, UID: os.Getuid()}
+	checks := doctor.Run(ctx, cfg)
+	if err := writeChecks(w, checks, c.JSON); err != nil {
+		return err
+	}
+	for _, ck := range checks {
+		if ck.Status == doctor.Fail {
+			return errChecksFailed
+		}
+	}
+
+	return nil
+}
+
+func (c *doctorCmd) resolveConfig(kctx *kong.Context) (doctor.Config, error) {
+	m, err := c.manager(nil)
+	if err != nil {
+		return doctor.Config{}, err
+	}
 
 	explicit := explicitFlags(kctx)
 	rec, ok, serviceErr := recordedServe(m)
@@ -51,20 +66,19 @@ func (c *doctorCmd) Run(ctx context.Context, kctx *kong.Context, w io.Writer) er
 		}
 	}
 	if c.MaxDisk <= 0 {
-		return fmt.Errorf("--max-disk must be greater than 0, got %d", c.MaxDisk)
+		return doctor.Config{}, fmt.Errorf("--max-disk must be greater than 0, got %d", c.MaxDisk)
 	}
-	if c.DataDir == "" {
-		if c.DataDir, err = paths.DataDir(); err != nil {
-			return err
-		}
+	dir, err := resolveDataDir(c.DataDir)
+	if err != nil {
+		return doctor.Config{}, err
 	}
-
 	exe, err := executablePath()
 	if err != nil {
-		return err
+		return doctor.Config{}, err
 	}
-	checks := doctor.Run(ctx, doctor.Config{
-		DataDir:    c.DataDir,
+
+	return doctor.Config{
+		DataDir:    dir,
 		Listen:     c.Listen,
 		MaxDisk:    c.MaxDisk,
 		PlistPath:  m.PlistPath(),
@@ -72,18 +86,7 @@ func (c *doctorCmd) Run(ctx context.Context, kctx *kong.Context, w io.Writer) er
 		Exe:        exe,
 		Launchctl:  service.DefaultRunner,
 		ServiceErr: serviceErr,
-	})
-
-	if err := writeChecks(w, checks, c.JSON); err != nil {
-		return err
-	}
-	for _, ck := range checks {
-		if ck.Status == doctor.Fail {
-			return errChecksFailed
-		}
-	}
-
-	return nil
+	}, nil
 }
 
 func writeChecks(w io.Writer, checks []doctor.Check, asJSON bool) error {

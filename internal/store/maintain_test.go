@@ -178,7 +178,7 @@ func TestNonBlockingFlush(t *testing.T) {
 	require.NoError(t, <-flushed)
 	require.NoError(t, s.Flush(t.Context()))
 
-	e := spansEngine(t, dataDir)
+	e := openEngine(t, dataDir)
 	require.Equal(t, []int64{1, 2}, listedSeqs(t, e, dataDir, "svc", signalLogs))
 }
 
@@ -215,7 +215,7 @@ func TestWriteFailureRetry(t *testing.T) {
 	require.Len(t, files, 1)
 	require.EqualValues(t, 3, totalRows(files))
 	require.Contains(t, files[0].Path, filepath.Join("date=2026-11-20", "hour=13"))
-	e := spansEngine(t, dataDir)
+	e := openEngine(t, dataDir)
 	require.Equal(t, []int64{1, 2, 3}, listedSeqs(t, e, dataDir, "svc", signalLogs))
 }
 
@@ -259,7 +259,7 @@ func TestPublishFailureRetry(t *testing.T) {
 	require.Len(t, readManifest(t, dataDir, "svc").Files, 1)
 	require.NoError(t, s.Maintain(t.Context()))
 	require.Len(t, readManifest(t, dataDir, "svc").Files, 2)
-	e := spansEngine(t, dataDir)
+	e := openEngine(t, dataDir)
 	require.Equal(t, []int64{1, 2}, listedSeqs(t, e, dataDir, "svc", signalLogs))
 }
 
@@ -295,7 +295,7 @@ func TestSealOpenHourTails(t *testing.T) {
 	require.Equal(t, gen+1, m.Generation)
 	require.EqualValues(t, 1, s.Stats().Compactions)
 
-	e := spansEngine(t, dataDir)
+	e := openEngine(t, dataDir)
 	seqs := listedSeqs(t, e, dataDir, "svc", signalLogs)
 	require.Len(t, seqs, 12)
 	require.Equal(t, int64(0), seqs[0])
@@ -331,7 +331,7 @@ func TestSealOpenHourBoundsSealedFiles(t *testing.T) {
 
 	files := readManifest(t, dataDir, "svc").Files
 	require.Equal(t, int64(len(want)), totalRows(files))
-	require.Equal(t, want, listedSeqs(t, spansEngine(t, dataDir), dataDir, "svc", signalLogs))
+	require.Equal(t, want, listedSeqs(t, openEngine(t, dataDir), dataDir, "svc", signalLogs))
 }
 
 func TestMergeRowGroupLen(t *testing.T) {
@@ -404,7 +404,7 @@ func TestHourlyCompaction(t *testing.T) {
 	require.Len(t, files, 1)
 	require.True(t, strings.HasPrefix(filepath.Base(files[0].Path), "hour-"), files[0].Path)
 	require.EqualValues(t, 5, files[0].Rows)
-	e := spansEngine(t, dataDir)
+	e := openEngine(t, dataDir)
 	require.Equal(t, []int64{0, 1, 2, 3, 4}, listedSeqs(t, e, dataDir, "svc", signalLogs))
 }
 
@@ -454,7 +454,7 @@ func TestCompactionCrashSafety(t *testing.T) {
 	require.Len(t, parquetFiles(t, dataDir), 1)
 	require.EqualValues(t, 12, s.Stats().FilesRetired)
 
-	e := spansEngine(t, dataDir)
+	e := openEngine(t, dataDir)
 	seqs := listedSeqs(t, e, dataDir, "svc", signalLogs)
 	require.Len(t, seqs, 12)
 	require.Len(t, slices.Compact(slices.Clone(seqs)), 12)
@@ -482,7 +482,7 @@ func TestUncommittedMergeDiscardedOnRestart(t *testing.T) {
 	require.NoFileExists(t, orphan)
 	require.Len(t, listedFiles(t, dataDir, "svc", signalLogs), 3)
 
-	e := spansEngine(t, dataDir)
+	e := openEngine(t, dataDir)
 	seqs := listedSeqs(t, e, dataDir, "svc", signalLogs)
 	require.ElementsMatch(t, []int64{0, 1, 2}, seqs)
 	require.NoError(t, s.Close())
@@ -617,7 +617,7 @@ func TestSoakSimulated(t *testing.T) {
 		DataDir: dataDir, Now: clk.Now, Retention: soakRetention, MaxDiskBytes: soakMaxDisk, SealMinFiles: soakSealMin,
 		FlushInterval: soakFlush, CompactInterval: soakCompact, RetireGrace: soakGrace,
 	})
-	e := spansEngine(t, dataDir)
+	e := openEngine(t, dataDir)
 
 	services := []string{"alpha", "beta", "gamma"}
 	sent := map[string][]soakSeq{}

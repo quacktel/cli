@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"io/fs"
 	"net"
 	"net/http"
@@ -24,18 +23,6 @@ func randomLabel(t *testing.T) string {
 	t.Helper()
 
 	return "dev.quacktel.test-" + strconv.FormatInt(time.Now().UnixNano(), 36)
-}
-
-func runBinHome(t *testing.T, home string, args ...string) (stdout, stderr string, err error) {
-	t.Helper()
-	cmd := exec.CommandContext(t.Context(), binPath, args...)
-	cmd.Env = append(os.Environ(), "HOME="+home)
-	var out, errb bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &errb
-	err = cmd.Run()
-
-	return out.String(), errb.String(), err
 }
 
 func TestServiceInstallRejectsBadArgs(t *testing.T) {

@@ -100,12 +100,9 @@ func (c *serveCmd) Run(ctx context.Context, globals *Globals) error {
 		return err
 	}
 
-	dir := c.DataDir
-	if dir == "" {
-		var err error
-		if dir, err = paths.DataDir(); err != nil {
-			return err
-		}
+	dir, err := resolveDataDir(c.DataDir)
+	if err != nil {
+		return err
 	}
 
 	authOn := c.Auth || c.UnsafeBind
@@ -143,26 +140,6 @@ func (c *serveCmd) Run(ctx context.Context, globals *Globals) error {
 	}
 
 	var redacted atomic.Int64
-	redactor := redact.Default()
-	sink := func(ctx context.Context, ld plog.Logs) (int64, string, error) {
-		redacted.Add(int64(redactor.Logs(ld)))
-		rejected, msg, err := st.AppendLogs(ctx, ld)
-		if errors.Is(err, store.ErrFull) {
-			err = fmt.Errorf("%w: %w", receiver.ErrFull, err)
-		}
-
-		return rejected, msg, err
-	}
-	traces := func(ctx context.Context, td ptrace.Traces) (int64, string, error) {
-		redacted.Add(int64(redactor.Traces(td)))
-		rejected, msg, err := st.AppendTraces(ctx, td)
-		if errors.Is(err, store.ErrFull) {
-			err = fmt.Errorf("%w: %w", receiver.ErrFull, err)
-		}
-
-		return rejected, msg, err
-	}
-
 	srv, err := receiver.New(receiver.Options{
 		Addr:        c.Listen,
 		UnsafeBind:  c.UnsafeBind,
@@ -170,7 +147,7 @@ func (c *serveCmd) Run(ctx context.Context, globals *Globals) error {
 		MaxInFlight: c.MaxInFlight,
 		Token:       token,
 		Logger:      globals.Logger,
-	}, receiver.Sinks{Logs: sink, Traces: traces})
+	}, newSinks(st, &redacted))
 	if err != nil {
 		if createdHeaders != "" {
 			err = errors.Join(err, os.Remove(createdHeaders))
@@ -201,6 +178,32 @@ func (c *serveCmd) Run(ctx context.Context, globals *Globals) error {
 	wg.Wait()
 
 	return errors.Join(serveErr, st.Close(), sw.write(true))
+}
+
+func newSinks(st *store.Store, redacted *atomic.Int64) receiver.Sinks {
+	redactor := redact.Default()
+	wrapFull := func(err error) error {
+		if errors.Is(err, store.ErrFull) {
+			return fmt.Errorf("%w: %w", receiver.ErrFull, err)
+		}
+
+		return err
+	}
+
+	return receiver.Sinks{
+		Logs: func(ctx context.Context, ld plog.Logs) (int64, string, error) {
+			redacted.Add(int64(redactor.Logs(ld)))
+			rejected, msg, err := st.AppendLogs(ctx, ld)
+
+			return rejected, msg, wrapFull(err)
+		},
+		Traces: func(ctx context.Context, td ptrace.Traces) (int64, string, error) {
+			redacted.Add(int64(redactor.Traces(td)))
+			rejected, msg, err := st.AppendTraces(ctx, td)
+
+			return rejected, msg, wrapFull(err)
+		},
+	}
 }
 
 // statsWriter skips unchanged stats so an idle daemon doesn't rewrite the file every tick.
