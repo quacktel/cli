@@ -84,6 +84,23 @@ func (b *base) str(fb array.Builder, s string) {
 	b.bytes += int64(len(s))
 }
 
+func (b *base) ts(fb array.Builder, ts pcommon.Timestamp) {
+	if ts == 0 {
+		fb.AppendNull()
+
+		return
+	}
+	fb.(*array.TimestampBuilder).Append(arrow.Timestamp(ts.AsTime().UnixNano()))
+}
+
+func strAttr(m pcommon.Map, key string) string {
+	if v, ok := m.Get(key); ok {
+		return v.AsString()
+	}
+
+	return ""
+}
+
 func (b *base) attrs(fb array.Builder, m pcommon.Map) {
 	mb := fb.(*array.MapBuilder)
 	mb.Append(true)

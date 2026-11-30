@@ -89,7 +89,7 @@ func (s *Store) planMerges(now time.Time) []mergePlan {
 
 // pickSources chooses one merge per partition: in the open hour, everything once sealed files pile up, else the tails; everything once the hour is closed.
 func (s *Store) pickSources(dir string, files []manifest.File, now time.Time) ([]manifest.File, string) {
-	hour, ok := partitionHour(dir + "/x")
+	hour, ok := partitionDirHour(dir)
 	if !ok {
 		return nil, ""
 	}
@@ -239,40 +239,20 @@ func (s *Store) streamSource(ctx context.Context, path string, w *pqarrow.FileWr
 }
 
 func (s *Store) writeMerged(ctx context.Context, path string, schema *arrow.Schema, p mergePlan) (rows, size int64, err error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) //nolint:gosec // G304: path is derived from the data dir, never from request input
-	if err != nil {
-		return 0, 0, fmt.Errorf("failed to create %s: %w", path, err)
-	}
-	defer func() {
-		if cerr := f.Close(); cerr != nil && err == nil {
-			err = fmt.Errorf("failed to close %s: %w", path, cerr)
-		}
-	}()
-
 	props := parquet.NewWriterProperties(parquet.WithCompression(compress.Codecs.Zstd), parquet.WithMaxRowGroupLength(mergeRowGroupLen))
-	w, err := pqarrow.NewFileWriter(schema, nopCloser{f}, props, pqarrow.NewArrowWriterProperties(pqarrow.WithStoreSchema()))
-	if err != nil {
-		return 0, 0, fmt.Errorf("failed to create parquet writer: %w", err)
-	}
-	for _, src := range p.sources {
-		n, err := s.streamSource(ctx, filepath.Join(p.sv.dir, src.Path), w)
-		if err != nil {
-			return 0, 0, errors.Join(err, w.Close())
+	size, err = writeParquetFile(path, schema, props, func(w *pqarrow.FileWriter) error {
+		for _, src := range p.sources {
+			n, err := s.streamSource(ctx, filepath.Join(p.sv.dir, src.Path), w)
+			if err != nil {
+				return err
+			}
+			rows += n
 		}
-		rows += n
-	}
-	if err := w.Close(); err != nil {
-		return 0, 0, fmt.Errorf("failed to finish merged parquet: %w", err)
-	}
-	if err := f.Sync(); err != nil {
-		return 0, 0, fmt.Errorf("failed to sync %s: %w", path, err)
-	}
-	info, err := f.Stat()
-	if err != nil {
-		return 0, 0, fmt.Errorf("failed to stat %s: %w", path, err)
-	}
 
-	return rows, info.Size(), nil
+		return nil
+	})
+
+	return rows, size, err
 }
 
 // commitMerge swaps the sources for the merged file in one publish, or abandons the merge if the manifest moved.

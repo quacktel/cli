@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -218,7 +219,11 @@ func removeIfExists(path string) error {
 
 // partitionHour parses the date/hour directories of a manifest-relative path.
 func partitionHour(rel string) (time.Time, bool) {
-	parts := strings.Split(filepath.ToSlash(filepath.Dir(rel)), "/")
+	return partitionDirHour(filepath.Dir(rel))
+}
+
+func partitionDirHour(dir string) (time.Time, bool) {
+	parts := strings.Split(filepath.ToSlash(dir), "/")
 	if len(parts) < 3 {
 		return time.Time{}, false
 	}
@@ -319,7 +324,7 @@ func (s *Store) oldestClosedPartition(openHour time.Time) (*service, string) {
 				continue
 			}
 			dir := filepath.Dir(f.Path)
-			if best == nil || h.Before(bestHour) || (h.Equal(bestHour) && (sv.dir < best.dir || (sv.dir == best.dir && dir < bestDir))) {
+			if best == nil || cmp.Or(h.Compare(bestHour), strings.Compare(sv.dir, best.dir), strings.Compare(dir, bestDir)) < 0 {
 				best, bestHour, bestDir = sv, h, dir
 			}
 		}
@@ -328,27 +333,34 @@ func (s *Store) oldestClosedPartition(openHour time.Time) (*service, string) {
 	return best, bestDir
 }
 
-// cleanup unlinks retired files past their grace period, then drops services with nothing left.
-func (s *Store) cleanup(now time.Time) error {
-	type due struct {
-		sv    *service
-		paths []string
-	}
+type dueRetired struct {
+	sv    *service
+	paths []string
+}
+
+func (s *Store) collectDueRetired(now time.Time) []dueRetired {
 	s.mu.Lock()
-	var dues []due
+	defer s.mu.Unlock()
+
+	var dues []dueRetired
 	for _, sv := range s.services {
-		var d due
+		var paths []string
 		for _, r := range sv.manifest.Retired {
 			if !r.DeleteAfter.After(now) {
-				d.paths = append(d.paths, r.Path)
+				paths = append(paths, r.Path)
 			}
 		}
-		if len(d.paths) > 0 {
-			d.sv = sv
-			dues = append(dues, d)
+		if len(paths) > 0 {
+			dues = append(dues, dueRetired{sv: sv, paths: paths})
 		}
 	}
-	s.mu.Unlock()
+
+	return dues
+}
+
+// cleanup unlinks retired files past their grace period, then drops services with nothing left.
+func (s *Store) cleanup(now time.Time) error {
+	dues := s.collectDueRetired(now)
 
 	var errs []error
 	deleted := map[*service]map[string]bool{}

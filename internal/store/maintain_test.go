@@ -747,7 +747,7 @@ func checkPartitions(t *testing.T, files []manifest.File, now time.Time, flushed
 	}
 	oldest := open
 	for dir, names := range perPart {
-		h, ok := partitionHour(dir + "/x")
+		h, ok := partitionDirHour(dir)
 		require.True(t, ok, dir)
 		oldest = minTime(oldest, h)
 		require.True(t, h.Add(time.Hour).After(now.Add(-soakRetention)), "%s outlived retention at %s", dir, now)
