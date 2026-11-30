@@ -87,7 +87,7 @@ v0.2.0). Read [install.sh](install.sh) before piping it to a shell.
 curl -fsSL https://raw.githubusercontent.com/quacktel/cli/main/install.sh | sh
 ```
 
-Pass options after `sh -s --`, for example `sh -s -- --version v0.1.0`, or
+Pass options after `sh -s --`, for example `sh -s -- --version v0.2.0`, or
 `--prefix DIR` to install to `DIR/bin`. Make sure that directory is on your
 `PATH`.
 

@@ -4,8 +4,11 @@ pre-commit:
       glob: "*.{go,mod,sum}"
       run: mise run check:tidy
     lint:
-      glob: "*.go"
-      run: mise run check:lint
+      glob: "{*.go,.golangci.yml}"
+      run: mise exec -- golangci-lint run --timeout 3m
+    vet-example:
+      glob: "examples/otel-go-app/*.go"
+      run: mise exec -- go -C examples/otel-go-app vet ./...
     shellcheck:
       glob: "{install.sh,.buildkite/plugins/*/hooks/*}"
       run: mise exec -- shellcheck {staged_files}

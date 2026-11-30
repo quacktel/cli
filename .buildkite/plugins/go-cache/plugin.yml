@@ -1,8 +1,6 @@
 name: Go Cache
-description: Restores and saves Go caches with Buildkite Cache
+description: Restores and saves Go caches with Buildkite Cache (expects go on PATH, e.g. after mise-cache)
 author: https://github.com/wolfeidau
-requirements:
-  - go
 configuration:
   properties:
     name:
